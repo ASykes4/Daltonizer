@@ -80,12 +80,19 @@ def get_transformation_matrices(blindType, sigStrength):
 
 # Apply the Daltonizer algorithm to an entire image at once
 # Input: image - A PIL Image in RGB or RGBA format
-# Input: blindType - String, with first letter matching one of p, d, or t
-# Input: strength - int, representing the % amount of correction to apply
+# Input: cvd_type - String, with first letter matching one of p, d, or t
+# Input: strength - int, correction strength from 0 - 100
 # Output: PIL Image object
-def daltonize_image(image, blindType, strength): 
-    """ 
-    Apply the Daltonizer algorithm to an entire image at once
+def daltonize_image(image: Image.Image, cvd_type: str, strength: int | float): 
+    """Correct an image for a specified colour-vision deficiency.
+
+    Args:
+        image: Source image to transform.
+        cvd_type: Colour-vision deficiency to compensate for.
+        strength: Correction strength from 0 to 100.
+
+    Returns:
+        The colour-corrected image.
     """ 
     if image.mode != "RGBA": 
         image = image.convert("RGBA") 
@@ -100,39 +107,18 @@ def daltonize_image(image, blindType, strength):
     rgb = pixels[:, :, :3] 
     alpha = pixels[:, :, 3] 
 
-    # Construct matrices once for the entire image. 
-    (LMSTransform, 
-     simulationTransform, 
-     RGBTransform, 
-     compensatorArray) = get_transformation_matrices(blindType, strength)
+    (LMSTransform, simulationTransform,  
+     RGBTransform, compensatorArray) = get_transformation_matrices(cvd_type, strength)
 
-    # Convert sRGB -> linear RGB 
     linearRGB = linearize(rgb) 
-
-    # Convert RGB -> LMS 
-    # Vectorized; every pixel is multiplied simultaneously.
     lms = linearRGB @ LMSTransform 
-
-    # Simulate the selected colour vision deficiency
     simulatedLMS = lms @ simulationTransform 
-
-    # Convert simulated LMS -> RGB 
     simulatedRGB = simulatedLMS @ RGBTransform 
-
-    # Determine the colour information lost by the simulation 
     difference = linearRGB - simulatedRGB 
-
-    # Redistribute the lost colour information 
     compensation = difference @ compensatorArray 
-
-    # Apply the compensation 
     correctedRGB = linearRGB + compensation 
-
-    # Convert linear RGB -> sRGB 
-    # This also clips values outside [0, 1]
     correctedRGB = delinearize(correctedRGB) 
 
-    # Reattach the original alpha channel
     output = np.empty_like(pixels) 
     output[:, :, :3] = correctedRGB 
     output[:, :, 3] = alpha 
@@ -141,10 +127,10 @@ def daltonize_image(image, blindType, strength):
 
 # Simulate the selected colour-vision deficiency on an entire image.
 # Input: image - Image.Image, PIL image in RGB or RGBA format
-# Input: blind_type - str, colour-vision deficiency to simulate
-# Input: strength - int | float, percentage of the deficiency to simulate
+# Input: cvd_type - str, colour-vision deficiency to simulate
+# Input: strength - int | float, deficiency severity, from 0 - 100
 # Output: Image.Image, simulated image in RGBA format
-def simulate_cvd(image: Image.Image, blind_type: str, strength: int | float) -> Image.Image:
+def simulate_cvd(image: Image.Image, cvd_type: str, strength: int | float) -> Image.Image:
     """Simulate a selected colour-vision deficiency.
 
     Args:
@@ -163,7 +149,7 @@ def simulate_cvd(image: Image.Image, blind_type: str, strength: int | float) -> 
     alpha = pixels[:, :, 3]
 
     LMSTransform, simulationTransform, RGBTransform, _ = (
-        get_transformation_matrices(blind_type, strength)
+        get_transformation_matrices(cvd_type, strength)
     )
 
     linearRGB = linearize(rgb)

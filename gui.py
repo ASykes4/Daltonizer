@@ -3,12 +3,19 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from enum import Enum
 from PIL import Image, ImageOps, ImageTk
 from daltonizer import daltonize_image, simulate_cvd
 
+class PreviewUpdate(Enum):
+    """Define the types of preview updates."""
+    SIMULATION = "simulation"
+    CORRECTION = "correction"
+    ALL = "all"
+
 class DaltonizerGUI:
 
-    def __init__(self, root):
+    def __init__(self, root: tk.Tk):
 
         self.root = root
         self.root.title("Daltonizer")
@@ -20,18 +27,24 @@ class DaltonizerGUI:
         self.output_path = tk.StringVar()
         self.cvd_type = tk.StringVar(value="Deuteranopia")
         self.cvd_type.trace_add("write", self.update_cvd_preview)
-        self.strength = tk.IntVar(value=100)
+        self.cvd_severity = tk.IntVar(value=100)
+        self.correction_strength = tk.IntVar(value=100)
         self.status = tk.StringVar(value="Ready")
         self.progress_value = tk.DoubleVar(value=0)
 
         # Image display
         self.preview_source = None
+
         self.preview_original = None
         self.preview_simulated = None
         self.preview_corrected = None
+
         self.preview_photo_original = None
         self.preview_photo_simulated = None
         self.preview_photo_corrected = None
+
+        self.preview_resize_job = None
+        self.preview_frame = None
 
         # Build interface
         self.create_widgets()
@@ -47,8 +60,8 @@ class DaltonizerGUI:
         main.pack(fill="both", expand=True)
 
         # Title and Description
-        title = ttk.Label(main, text="Daltonizer", font=("TkDefaultFont", 18, "bold"))
-        title.pack(pady=(0, 20))
+        title = ttk.Label(main, text="Daltonizer", anchor="center", justify="center", font=("TkDefaultFont", 18, "bold"))
+        title.grid(row=0, column=0, sticky="new", pady=5)
 
         description = ttk.Label(main,
             text=(
@@ -57,71 +70,93 @@ class DaltonizerGUI:
             ),
             wraplength=480, justify="center"
         )
-        description.pack(pady=(0, 20))
+        description.grid(row=1, column=0, sticky="new", pady=5)
 
         # Input
-        input_frame = ttk.LabelFrame(main, text="Input", padding=10)
-        input_frame.pack(fill="x", pady=5)
+        input_frame = ttk.LabelFrame(main, text="Input Image(s)", padding=10)
+        input_frame.grid(row=2, column=0, sticky="ew", pady=5)
         input_entry = ttk.Entry(input_frame, textvariable=self.input_path)
-        input_entry.pack(side="left", fill="x", expand=True)
+        input_entry.grid(row=0, column=0, sticky="ew")
 
         ttk.Button(input_frame, text="Select File", command=self.select_file
-                   ).pack(side="left", padx=(5, 0))
+                   ).grid(row=0, column=1, padx=5)
         ttk.Button(input_frame, text="Select Folder", command=self.select_folder
-                   ).pack(side="left", padx=(5, 0))
+                   ).grid(row=0, column=2, padx=5)
+
+        input_frame.columnconfigure(0, weight=2)
 
         # Output
         output_frame = ttk.LabelFrame(main, text="Output Folder", padding=10)
-        output_frame.pack(fill="x", pady=5)
+        output_frame.grid(row=3, column=0, sticky="ew", pady=5)
         output_entry = ttk.Entry(output_frame, textvariable=self.output_path)
-        output_entry.pack(side="left", fill="x", expand=True)
+        output_entry.grid(row=0, column=0, sticky="ew")
 
         ttk.Button(output_frame, text="Browse", command=self.select_output_folder
-                   ).pack(side="left", padx=(5, 0))
+                   ).grid(row=0, column=1, padx=(5, 0))
+
+        output_frame.columnconfigure(0, weight=2)
 
         # Correction Settings
-        settings_frame = ttk.LabelFrame(main, text="Correction", padding=10)
-        settings_frame.pack(fill="x", pady=10)
+        settings_frame = ttk.LabelFrame(main, text="Simulation and Correction", padding=10)
+        settings_frame.grid(row=4, column=0, sticky="ew", pady=10)
 
         ttk.Label(settings_frame, text="Colour-vision Deficiency:"
-                  ).grid(row=0, column=0, sticky="w", padx=5, pady=5)
+                  ).grid(row=0, column=0, sticky="ew", padx=5, pady=5)
 
         cvd_menu = ttk.Combobox(settings_frame, textvariable=self.cvd_type,
-            values=[
-                "Protanopia",
-                "Deuteranopia",
-                "Tritanopia"
-            ],
+            values=["Protanopia", "Deuteranopia", "Tritanopia"],
             state="readonly", width=18
         )
         cvd_menu.grid(row=0, column=1, sticky="w", padx=5, pady=5)
 
+        # CVD Severity
+        ttk.Label(settings_frame, text="Deficiency Severity:"
+                    ).grid(row=1, column=0, sticky="w", padx=5, pady=5)
+
+        severity_frame = ttk.Frame(settings_frame)
+        severity_frame.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
+
+        self.severity_scale = ttk.Scale(severity_frame, from_=0, to=100, 
+            orient="horizontal", command=self.update_severity)
+        self.severity_scale.grid(row=0, column=0)
+
+        self.severity_label = ttk.Label(severity_frame, text="100%")
+        self.severity_label.grid(row=0, column=1, padx=(10, 0))
+        self.severity_scale.set(self.cvd_severity.get())
+
         # Correction Strength
         ttk.Label(settings_frame, text="Correction Strength:"
-                  ).grid(row=1, column=0, sticky="w", padx=5, pady=5)
+                  ).grid(row=2, column=0, sticky="w", padx=5, pady=5)
 
         strength_frame = ttk.Frame(settings_frame)
-        strength_frame.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
+        strength_frame.grid(row=2, column=1, sticky="ew", padx=5, pady=5)
 
-        self.strength_scale = ttk.Scale(strength_frame, from_=0, to=100, orient="horizontal", command=self.update_strength)
-        self.strength_scale.pack(side="left", fill="x", expand=True)
+        self.strength_scale = ttk.Scale(strength_frame, from_=0, to=100, 
+            orient="horizontal", command=self.update_strength)
+        self.strength_scale.grid(row=0, column=0)
 
         self.strength_label = ttk.Label(strength_frame, text="100%")
-        self.strength_label.pack(side="left", padx=(10, 0))
-        self.strength_scale.set(self.strength.get())
-
-        self.create_preview_widgets(main)
+        self.strength_label.grid(row=0, column=1, padx=(10, 0))
+        self.strength_scale.set(self.correction_strength.get())
 
         # Process button
         status_label = ttk.Label(main, textvariable=self.status)
-        status_label.pack(pady=(0, 10))
+        status_label.grid(row=5, column=0, sticky="ew", pady=(0, 10))
 
         self.process_button = ttk.Button(main, text="Process", command=self.start_processing)
-        self.process_button.pack(ipadx=30, ipady=5)
+        self.process_button.grid(row=6, column=0, sticky="ew", ipadx=30, ipady=5)
 
         # Progress Bar
         self.progress = ttk.Progressbar(main, variable=self.progress_value, maximum=100)
-        self.progress.pack(fill="x", pady=(15, 5))
+        self.progress.grid(row=7, column=0, sticky="ew", pady=(15, 5))
+
+        # Preview Images
+        self.create_preview_widgets(main)
+
+        main.rowconfigure(0, weight=1)
+        main.rowconfigure(1, weight=1)
+        main.rowconfigure(8, weight=1)
+        main.columnconfigure(0, weight=1)
 
 
     # Create the three-image preview area.
@@ -137,7 +172,7 @@ class DaltonizerGUI:
             None.
         """
         preview_frame = ttk.LabelFrame(main, text="Preview")
-        preview_frame.pack(fill="both", expand=True, pady=5)
+        preview_frame.grid(row=8, column=0, sticky="nsew", pady=5)
 
         preview_columns = (
             ("Original", "preview_original_label"),
@@ -146,31 +181,55 @@ class DaltonizerGUI:
         )
 
         for column, (title, attribute) in enumerate(preview_columns):
-            ttk.Label(preview_frame, text=title).grid(
-                row=0,
-                column=column,
-            )
+            title_label = ttk.Label(preview_frame, text=title, anchor="center")
+            title_label.grid(row=0, column=column, sticky="ew")
 
-            label = ttk.Label(
-                preview_frame,
-                text="No image selected",
-                anchor="center",
-                width=40
-            )
+            label = ttk.Label(preview_frame, text="No image selected", anchor="center")
             label.grid(row=1, column=column, sticky="nsew")
 
             setattr(self, attribute, label)
 
-            preview_frame.columnconfigure(column, weight=1)
-
+        preview_frame.columnconfigure(0, weight=1)
+        preview_frame.columnconfigure(1, weight=1)
+        preview_frame.columnconfigure(2, weight=1)
+        preview_frame.rowconfigure(0, weight=1)
         preview_frame.rowconfigure(1, weight=1)
+
+        self.preview_resize_job = None
+        self.preview_frame = preview_frame
+        preview_frame.bind("<Configure>", self.on_preview_resize)
+
+
+    # Schedule a preview refresh after the preview area changes size.
+    # Input: event - tk.Event, Tkinter configure event
+    # Output: None, schedules the preview to resize
+    def on_preview_resize(self, event: tk.Event) -> None:
+        """Schedule a preview refresh after the preview area changes size.
+
+        Args:
+            event: Tkinter configure event containing the new frame dimensions.
+
+        Returns:
+            None.
+        """
+        if self.preview_source is None:
+            return
+
+        if self.preview_resize_job is not None:
+            self.root.after_cancel(self.preview_resize_job)
+
+        self.preview_resize_job = self.root.after_idle(
+            self.update_preview, PreviewUpdate.ALL
+        )
 
 
     # Resize an image to fit within the preview dimensions without distortion.
     # Input: image - Image.Image, PIL image to resize
     # Input: maximum_size - tuple[int, int], maximum preview width and height
     # Output: Image.Image, resized copy that fits within maximum_size
-    def prepare_preview_image(self, image: Image.Image, maximum_size: tuple[int, int] = (350, 260)) -> Image.Image:
+    def prepare_preview_image(self, 
+                              image: Image.Image, 
+                              maximum_size: tuple[int, int] = (350, 260)) -> Image.Image:
         """Prepare an image for display in a preview widget.
 
         Args:
@@ -185,20 +244,23 @@ class DaltonizerGUI:
         width, height = image.size
         maximum_width, maximum_height = maximum_size
 
-        scale = min(maximum_width / width, maximum_height / height)
+        if width <= 0 or height <= 0:
+            return preview
 
-        if scale >= 1:
-            new_size = (
-                max(1, round(width * scale)),
-                max(1, round(height * scale))
-            )
-            return ImageOps.contain(preview, new_size, Image.Resampling.NEAREST)
+        if maximum_width <= 1 or maximum_height <= 1:
+            return preview
+
+        scale = min(maximum_width / width, maximum_height / height)
 
         new_size = (
             max(1, round(width * scale)),
             max(1, round(height * scale))
         )
-        return ImageOps.contain(preview, maximum_size, Image.Resampling.LANCZOS)
+
+        if scale >= 1:
+            return ImageOps.contain(preview, new_size, Image.Resampling.NEAREST)
+        else:
+            return ImageOps.contain(preview, maximum_size, Image.Resampling.LANCZOS)
 
 
     # Load an image into the preview and generate its initial transformations.
@@ -213,17 +275,36 @@ class DaltonizerGUI:
         Returns:
             None.
         """
+        if image_path is None:
+            return
+        
         with Image.open(image_path) as source:
             self.preview_source = source.convert("RGBA")
 
-        self.update_preview()
+        self.preview_simulated = simulate_cvd(
+            self.preview_source.copy(),
+            self.cvd_type.get(),
+            self.cvd_severity.get()
+        )
+
+        self.preview_corrected = daltonize_image(
+            self.preview_source.copy(),
+            self.cvd_type.get(),
+            self.correction_strength.get()
+        )
+
+        self.update_preview(PreviewUpdate.ALL)
 
 
-    # Generate and display the simulation and correction previews.
-    # Input: None, uses the current source image and correction settings
-    # Output: None, updates all three preview widgets
-    def update_preview(self) -> None:
-        """Regenerate and display all three preview images.
+    # Update the preview images affected by a settings change.
+    # Input: update_type - str, preview component to regenerate
+    # Output: None, updates the requested preview image
+    def update_preview(self, update_type: str = "all") -> None:
+        """Update the preview images affected by a settings change.
+
+        Args:
+            update_type: Preview component to regenerate. Valid values are
+                "simulation", "correction", or "all".
 
         Returns:
             None.
@@ -231,27 +312,26 @@ class DaltonizerGUI:
         if self.preview_source is None:
             return
 
-        preview = self.prepare_preview_image(self.preview_source)
+        self.root.update_idletasks()
 
-        simulated = simulate_cvd(
-            preview,
-            self.cvd_type.get(),
-            self.strength.get()
-        )
+        new_dimensions = (self.preview_frame.winfo_width() // 3, self.preview_frame.winfo_height() - 50)
 
-        corrected = daltonize_image(
-            preview,
-            self.cvd_type.get(),
-            self.strength.get()
-        )
+        if update_type in (PreviewUpdate.SIMULATION, PreviewUpdate.ALL):
+            simulated_preview = self.prepare_preview_image(self.preview_simulated, new_dimensions)
+            self.preview_photo_simulated = ImageTk.PhotoImage(simulated_preview)
+            self.preview_simulated_label.config(image=self.preview_photo_simulated, text="")
 
-        self.preview_photo_original = ImageTk.PhotoImage(preview)
-        self.preview_photo_simulated = ImageTk.PhotoImage(simulated)
-        self.preview_photo_corrected = ImageTk.PhotoImage(corrected)
+        if update_type in (PreviewUpdate.CORRECTION, PreviewUpdate.ALL):
+            corrected_preview = self.prepare_preview_image(self.preview_corrected, new_dimensions)
+            self.preview_photo_corrected = ImageTk.PhotoImage(corrected_preview)
+            self.preview_corrected_label.config(image=self.preview_photo_corrected, text="")
 
-        self.preview_original_label.config(image=self.preview_photo_original, text="")
-        self.preview_simulated_label.config(image=self.preview_photo_simulated, text="")
-        self.preview_corrected_label.config(image=self.preview_photo_corrected, text="")
+        if update_type == PreviewUpdate.ALL:
+            original_preview = self.prepare_preview_image(self.preview_source.copy(), new_dimensions)
+            self.preview_photo_original = ImageTk.PhotoImage(original_preview)
+            self.preview_original_label.config(image=self.preview_photo_original, text="")
+        
+        self.preview_resize_job = None
 
 
     # File selection
@@ -351,9 +431,45 @@ class DaltonizerGUI:
             None.
         """
         value = int(float(value))
-        self.strength.set(value)
+        self.correction_strength.set(value)
         self.strength_label.config(text=f"{value}%")
-        self.update_preview()
+
+        if self.preview_source is None:
+            return
+
+        self.preview_corrected = daltonize_image(
+            self.preview_source,
+            self.cvd_type.get(),
+            self.correction_strength.get()
+        )
+        self.update_preview(PreviewUpdate.CORRECTION)
+
+
+    # Update the cvd severity and refresh the preview.
+    # Input: value - str | float, slider value supplied by Tkinter
+    # Output: None, updates the severity setting and preview
+    def update_severity(self, value: str | float) -> None:
+        """Update the cvd severity and refresh the preview.
+
+        Args:
+            value: Current value supplied by the strength slider.
+
+        Returns:
+            None.
+        """
+        value = int(float(value))
+        self.cvd_severity.set(value)
+        self.severity_label.config(text=f"{value}%")
+
+        if self.preview_source is None:
+            return
+
+        self.preview_simulated = simulate_cvd(
+            self.preview_source,
+            self.cvd_type.get(),
+            self.cvd_severity.get()
+        )
+        self.update_preview(PreviewUpdate.SIMULATION)
 
 
     # Refresh the preview after the colour-vision deficiency changes.
@@ -372,7 +488,20 @@ class DaltonizerGUI:
         Returns:
             None.
         """
-        self.update_preview()
+        if self.preview_source is None:
+            return
+
+        self.preview_simulated = simulate_cvd(
+            self.preview_source,
+            self.cvd_type.get(),
+            self.cvd_severity.get()
+        )
+        self.preview_corrected = daltonize_image(
+            self.preview_source,
+            self.cvd_type.get(),
+            self.correction_strength.get()
+        )
+        self.update_preview(PreviewUpdate.ALL)
 
 
     # Find images
@@ -480,7 +609,7 @@ class DaltonizerGUI:
 
                     image = source.convert("RGBA")
 
-                corrected = daltonize_image(image, self.cvd_type.get(), self.strength.get())
+                corrected = daltonize_image(image, self.cvd_type.get(), self.correction_strength.get())
 
                 if input_is_folder:
 
@@ -558,9 +687,10 @@ def create_window(test_mode: bool = False) -> tk.Tk:
     
     root = tk.Tk() 
     root.title("Daltonizer") 
-    root.geometry("1200x900") 
+    root.geometry("480x650") 
+    root.minsize(480, 650)
     if test_mode: 
-        root.geometry("1200x900+50+50")
+        root.geometry("800x900+10+10")
 
     root.update_idletasks() 
     return root 

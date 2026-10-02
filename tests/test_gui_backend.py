@@ -1,13 +1,13 @@
 """Unit and integration tests for the Daltonizer Tkinter GUI backend."""
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock, MagicMock, patch
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from gui import DaltonizerGUI, create_window
+from gui import DaltonizerGUI, create_window, PreviewUpdate
 
 
 # Create a Tkinter root window for GUI unit tests.
@@ -50,7 +50,7 @@ def app(root) -> DaltonizerGUI:
 # Create a small RGBA test image.
 # Input: path - Path, destination path for the test image
 # Output: None, creates a small RGBA PNG image
-def create_test_image(path: Path) -> None:
+def create_test_image(path: Path | str) -> None:
     """Create a small RGBA PNG image for integration testing.
 
     Args:
@@ -62,20 +62,96 @@ def create_test_image(path: Path) -> None:
     if Path(path).suffix == ".png":
         pixels = np.array(
             [
-                [[255, 0, 0, 255], [0, 255, 0, 255]],
-                [[0, 0, 255, 128], [255, 255, 255, 255]],
+                [[255, 0, 0, 255], [255, 255, 0, 255], [0, 255, 0, 255]],
+                [[255, 0, 255, 255], [0, 255, 255, 255], [0, 128, 0, 255]],
+                [[0, 0, 255, 255], [0, 0, 128, 255], [128, 0, 0, 255]],
             ],
             dtype=np.uint8,
         )
     else:
         pixels = np.array(
-                [
-                    [[255, 0, 0], [0, 255, 0]],
-                    [[0, 0, 255], [255, 255, 255]],
-                ],
-                dtype=np.uint8,
-            )
+            [
+                [[255, 0, 0], [255, 255, 0], [0, 255, 0]],
+                [[255, 0, 255], [0, 255, 255], [0, 128, 0]],
+                [[0, 0, 255], [0, 0, 128], [0, 0, 0]],
+            ],
+            dtype=np.uint8,
+        )
     Image.fromarray(pixels).save(path)
+
+
+# Create a GUI object without constructing a real Tkinter window.
+# Input: None - no parameters
+# Output: Mock - mock GUI object with required preview attributes
+@pytest.fixture
+def preview_gui() -> Mock:
+    """Create a mocked GUI object for preview unit tests.
+
+    Returns:
+        A mock GUI object containing the attributes required by preview methods.
+    """
+    gui = Mock(spec=DaltonizerGUI)
+    gui.preview_source = None
+    gui.preview_simulated = None
+    gui.preview_corrected = None
+    gui.preview_photo_original = None
+    gui.preview_photo_simulated = None
+    gui.preview_photo_corrected = None
+    gui.preview_resize_job = None
+    gui.cvd_type = Mock()
+    gui.cvd_type.get.return_value = "Deuteranopia"
+    gui.cvd_severity = Mock()
+    gui.cvd_severity.get.return_value = 100
+    gui.severity_label = Mock()
+    gui.correction_strength = Mock()
+    gui.correction_strength.get.return_value = 100
+    gui.strength_label = Mock()
+    gui.root = Mock()
+    gui.preview_frame = Mock()
+    gui.preview_frame.winfo_width.return_value = 300
+    gui.preview_frame.winfo_height.return_value = 200
+    gui.preview_original_label = Mock()
+    gui.preview_simulated_label = Mock()
+    gui.preview_corrected_label = Mock()
+    return gui
+
+
+# Create a temporary image file for preview loading tests.
+# Input: None
+# Output: Path, path to the saved test image
+@pytest.fixture
+def preview_image_path() -> Path:
+    """Create a temporary image file for preview loading tests.
+
+    Args:
+        None
+
+    Returns:
+        Path to the saved test image.
+    """
+    image_path = Path(__file__).parent / "input.png"
+    if not Path(image_path).exists():
+        create_test_image(image_path)
+    return image_path
+
+
+# Create a temporary image file for preview loading tests.
+# Input: None
+# Output: Path, path to the saved test image
+@pytest.fixture
+def preview_image() -> Image.Image:
+    """Create or find a temporary image file for preview loading tests.
+
+    Args:
+        None
+
+    Returns:
+        The saved test image.
+    """
+    image_path = Path(__file__).parent / "input.png"
+    if not Path(image_path).exists():
+        create_test_image(image_path)
+    return Image.open(image_path)
 
 
 # Verify that create_window creates the expected application window.
@@ -115,8 +191,8 @@ def test_create_window_test_mode() -> None:
     try:
         geometry = root.geometry()
 
-        assert geometry.startswith("1200x900")
-        assert "+50+50" in geometry
+        assert geometry.startswith("800x900")
+        assert "+10+10" in geometry
     finally:
         root.destroy()
 
@@ -150,18 +226,37 @@ def test_update_strength(app: DaltonizerGUI) -> None:
     Returns:
         None.
     """
-    app.strength.set(75)
-    assert app.strength.get() == 75
+    app.correction_strength.set(75)
+    assert app.correction_strength.get() == 75
 
     app.update_strength(50)
     assert app.strength_label.cget("text") == "50%"
+
+
+# Verify that correction strength updates the stored value.
+# Input: app - DaltonizerGUI, initialized GUI instance
+# Output: None, assertions verify the updated correction strength
+def test_update_severity(app: DaltonizerGUI) -> None:
+    """Verify that correction strength updates correctly.
+
+    Args:
+        app: Initialized GUI instance.
+
+    Returns:
+        None.
+    """
+    app.cvd_severity.set(75)
+    assert app.cvd_severity.get() == 75
+
+    app.update_severity(50)
+    assert app.severity_label.cget("text") == "50%"
 
 
 # Verify that selecting a file stores the selected input path.
 # Input: app - DaltonizerGUI, initialized GUI instance
 # Output: None, assertions verify the selected file path
 @patch("gui.filedialog.askopenfilename")
-def test_select_file(mock_dialog: MagicMock, app: DaltonizerGUI) -> None:
+def test_select_file(mock_dialog: MagicMock, app: DaltonizerGUI, preview_image_path: str | Path) -> None:
     """Verify that file selection stores the selected path.
 
     Args:
@@ -171,13 +266,11 @@ def test_select_file(mock_dialog: MagicMock, app: DaltonizerGUI) -> None:
     Returns:
         None.
     """
-    mock_dialog.return_value = "tests/input.png"
-    if not Path("tests/input.png").exists:
-        create_test_image("tests/input.png")
+    mock_dialog.return_value = preview_image_path
 
     app.select_file()
 
-    assert app.input_path.get() == "tests/input.png"
+    assert app.input_path.get() == str(preview_image_path)
     mock_dialog.assert_called_once()
 
 
@@ -249,25 +342,21 @@ def test_select_output_folder(mock_dialog: MagicMock, app: DaltonizerGUI) -> Non
 
 # Verify that get_images returns image files from a single file.
 # Input: app - DaltonizerGUI, initialized GUI instance
-# Input: tmp_path - Path, temporary directory used for test files
 # Output: list[Path], discovered image paths
-def test_get_images_file(app: DaltonizerGUI, tmp_path: Path) -> None:
+def test_get_images_file(app: DaltonizerGUI, preview_image_path: str | Path) -> None:
     """Verify image discovery when the input is a single file.
 
     Args:
         app: Initialized GUI instance.
-        tmp_path: Temporary directory used for test files.
 
     Returns:
         A list containing the selected image path.
     """
-    image_path = tmp_path / "image.png"
-    create_test_image(image_path)
-    app.input_path.set(image_path)
+    app.input_path.set(preview_image_path)
 
-    result = app.get_images(image_path)
+    result = app.get_images(preview_image_path)
 
-    assert result == [image_path]
+    assert result == [preview_image_path]
 
 
 # Verify that get_images recursively finds supported image files.
@@ -304,7 +393,7 @@ def test_get_images_folder(app: DaltonizerGUI, tmp_path: Path) -> None:
 # Input: app - DaltonizerGUI, initialized GUI instance
 # Input: tmp_path - Path, temporary directory used for test files
 # Output: None, assertions verify processed image output
-def test_process_images_file_integration(app: DaltonizerGUI, tmp_path: Path) -> None:
+def test_process_images_file_integration(app: DaltonizerGUI, tmp_path: Path, preview_image_path: str | Path) -> None:
     """Verify processing and saving a single image file.
 
     Args:
@@ -314,9 +403,8 @@ def test_process_images_file_integration(app: DaltonizerGUI, tmp_path: Path) -> 
     Returns:
         None.
     """
-    input_path = tmp_path / "input.png"
+    input_path = preview_image_path
     output_folder = tmp_path / "output"
-    create_test_image(input_path)
 
     app.process_images([input_path], str(input_path), str(output_folder))
 
@@ -325,7 +413,7 @@ def test_process_images_file_integration(app: DaltonizerGUI, tmp_path: Path) -> 
     assert output_path.exists()
 
     with Image.open(output_path) as output:
-        assert output.size == (2, 2)
+        assert output.size == (3, 3)
         assert output.mode == "RGBA"
 
 
@@ -364,10 +452,10 @@ def test_process_images_folder_integration(app: DaltonizerGUI, tmp_path: Path) -
     assert second_output.exists()
 
     with Image.open(first_output) as output:
-        assert output.size == (2, 2)
+        assert output.size == (3, 3)
 
     with Image.open(second_output) as output:
-        assert output.size == (2, 2)
+        assert output.size == (3, 3)
 
 
 # Verify that start_processing refuses to run without an input path.
@@ -493,9 +581,9 @@ def test_prepare_preview_image(app: DaltonizerGUI) -> None:
     """
     image = Image.new("RGBA", (1600, 800))
 
-    result = app.prepare_preview_image(image, (350, 260))
+    result = app.prepare_preview_image(image, (300, 200))
 
-    assert result.size == (350, 175)
+    assert result.size == (300, 150)
 
 
 # Verify updating an empty preview does not attempt image processing.
@@ -517,20 +605,17 @@ def test_update_preview_without_image(app: DaltonizerGUI) -> None:
 
 # Verify loading an image stores the source image and generates previews.
 # Input: app - DaltonizerGUI, initialized GUI instance
-# Input: tmp_path - Path, temporary directory used for the test image
 # Output: None, verifies the preview pipeline produces three images
-def test_load_preview(app: DaltonizerGUI, tmp_path: Path) -> None:
+def test_load_preview(app: DaltonizerGUI, preview_image_path: str | Path) -> None:
     """Verify loading an image creates all three preview representations.
 
     Args:
         app: Initialized GUI instance.
-        tmp_path: Temporary directory used for the test image.
 
     Returns:
         None.
     """
-    image_path = tmp_path / "preview.png"
-    create_test_image(image_path)
+    image_path = preview_image_path
 
     app.load_preview(str(image_path))
     app.root.update_idletasks()
@@ -543,20 +628,17 @@ def test_load_preview(app: DaltonizerGUI, tmp_path: Path) -> None:
 
 # Verify changing correction strength regenerates the preview images.
 # Input: app - DaltonizerGUI, initialized GUI instance
-# Input: tmp_path - Path, temporary directory used for the test image
 # Output: None, verifies the preview changes when strength changes
-def test_strength_updates_preview(app: DaltonizerGUI, tmp_path: Path) -> None:
+def test_strength_updates_preview(app: DaltonizerGUI, preview_image_path: str | Path) -> None:
     """Verify correction strength changes regenerate the preview.
 
     Args:
         app: Initialized GUI instance.
-        tmp_path: Temporary directory used for the test image.
 
     Returns:
         None.
     """
-    image_path = tmp_path / "preview.png"
-    create_test_image(image_path)
+    image_path = preview_image_path
 
     app.load_preview(str(image_path))
     original_photo = app.preview_photo_corrected
@@ -564,8 +646,32 @@ def test_strength_updates_preview(app: DaltonizerGUI, tmp_path: Path) -> None:
     app.update_strength("50")
     app.root.update_idletasks()
 
-    assert app.strength.get() == 50
+    assert app.correction_strength.get() == 50
     assert app.preview_photo_corrected is not original_photo
+
+
+# Verify changing cvd severity regenerates the preview images.
+# Input: app - DaltonizerGUI, initialized GUI instance
+# Output: None, verifies the preview changes when strength changes
+def test_severity_updates_preview(app: DaltonizerGUI, preview_image_path: str | Path) -> None:
+    """Verify cvd severity changes regenerate the preview.
+
+    Args:
+        app: Initialized GUI instance.
+
+    Returns:
+        None.
+    """
+    image_path = preview_image_path
+
+    app.load_preview(str(image_path))
+    original_photo = app.preview_photo_simulated
+
+    app.update_severity("50")
+    app.root.update_idletasks()
+
+    assert app.cvd_severity.get() == 50
+    assert app.preview_photo_simulated is not original_photo
 
 
 # Verify small images are enlarged with nearest-neighbour scaling.
@@ -593,3 +699,532 @@ def test_prepare_preview_image_enlarges_small_images(app: DaltonizerGUI) -> None
     assert result.getpixel((150, 50)) == (0, 255, 0, 255)
     assert result.getpixel((50, 150)) == (0, 0, 255, 255)
     assert result.getpixel((150, 150)) == (255, 255, 0, 255)
+
+
+# Verify the GUI can resize below its default dimensions.
+# Input: app - DaltonizerGUI, initialized GUI instance
+# Output: None, verifies all primary widgets remain available
+def test_gui_can_resize_to_minimum(app: DaltonizerGUI) -> None:
+    """Verify the GUI remains usable at its minimum window size.
+
+    Args:
+        app: Initialized DaltonizerGUI instance.
+
+    Returns:
+        None.
+    """
+    app.root.geometry("480x650")
+    app.root.update_idletasks()
+
+    assert app.root.winfo_width() == 480
+    assert app.root.winfo_height() == 650
+    assert app.process_button.winfo_ismapped()
+
+    app.root.geometry("450x600")
+    app.root.update_idletasks()
+
+    assert app.root.winfo_width() == 480
+    assert app.root.winfo_height() == 650
+    assert app.process_button.winfo_ismapped()
+
+
+# Verify the preview responds when the application window changes size.
+# Input: app - DaltonizerGUI, initialized GUI instance
+# Output: None, verifies preview dimensions change with the window
+def test_preview_resizes_with_window(app: DaltonizerGUI, preview_image_path: str | Path) -> None:
+    """Verify preview dimensions respond to window resizing.
+
+    Args:
+        app: Initialized GUI instance.
+
+    Returns:
+        None.
+    """
+    image_path = preview_image_path
+
+    app.load_preview(str(image_path))
+
+    app.root.geometry("900x1200")
+    app.root.update()
+
+    large_width = app.preview_frame.winfo_width()
+    large_height = app.preview_frame.winfo_height()
+
+    app.root.geometry("500x650")
+    app.root.update()
+
+    small_width = app.preview_frame.winfo_width()
+    small_height = app.preview_frame.winfo_height()
+    
+    assert small_width < large_width
+    assert small_height < large_height
+
+
+# Verify preview resizing preserves the source aspect ratio.
+# Input: preview_image - Image.Image, source image for resizing
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertion verifies resized dimensions
+def test_prepare_preview_image_preserves_aspect_ratio(preview_image: Image.Image, preview_gui: Mock) -> None:
+    """Test that preview resizing preserves the source aspect ratio.
+
+    Args:
+        preview_image: Source image for resizing.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    result = DaltonizerGUI.prepare_preview_image(preview_gui, preview_image, (100, 100))
+
+    assert result.size == (100, 100)
+
+
+# Verify small images are enlarged using nearest-neighbour scaling.
+# Input: preview_image - Image.Image, source image for resizing
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertion verifies enlarged pixels remain sharp
+def test_prepare_preview_image_enlarges_small_images_without_blurring(
+    preview_image: Image.Image,
+    preview_gui: Mock
+) -> None:
+    """Test that small preview images use nearest-neighbour scaling.
+
+    Args:
+        preview_image: Source image for resizing.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    result = DaltonizerGUI.prepare_preview_image(preview_gui, preview_image, (200, 200))
+
+    assert result.size == (200, 200)
+    assert result.getpixel((0, 0)) == preview_image.getpixel((0, 0))
+
+
+# Verify large images are reduced to fit the available preview area.
+# Input: preview_image - Image.Image, source image for resizing
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertion verifies the image fits its bounds
+def test_prepare_preview_image_downscales_large_images(
+    preview_image: Image.Image,
+    preview_gui: Mock
+) -> None:
+    """Test that large preview images are reduced to the requested bounds.
+
+    Args:
+        preview_image: Source image for resizing.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    large_image = preview_image.resize((1000, 500))
+    result = DaltonizerGUI.prepare_preview_image(preview_gui, large_image, (300, 300))
+
+    assert result.size == (300, 150)
+
+
+# Verify invalid preview dimensions return a copy of the source image.
+# Input: preview_image - Image.Image, source image for resizing
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertion verifies safe handling of invalid dimensions
+@pytest.mark.parametrize("dimensions", [(0, 100), (100, 0), (1, 1), (-10, 100)])
+def test_prepare_preview_image_handles_invalid_dimensions(
+    preview_image: Image.Image,
+    preview_gui: Mock,
+    dimensions: tuple[int, int]
+) -> None:
+    """Test that invalid preview dimensions are handled safely.
+
+    Args:
+        preview_image: Source image for resizing.
+        preview_gui: Mocked GUI object.
+        dimensions: Maximum preview dimensions.
+
+    Returns:
+        None.
+    """
+    result = DaltonizerGUI.prepare_preview_image(preview_gui, preview_image, dimensions)
+
+    assert result.size == preview_image.size
+    assert result is not preview_image
+
+
+# Verify loading an image creates all three cached preview images.
+# Input: preview_image_path - Path, path to the test image
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertions verify all preview images are generated
+@patch("gui.daltonize_image")
+@patch("gui.simulate_cvd")
+def test_load_preview_caches_all_images(
+    mock_simulate: Mock,
+    mock_daltonize: Mock,
+    preview_image_path: Path,
+    preview_gui: Mock
+) -> None:
+    """Test that loading an image generates all three cached preview images.
+
+    Args:
+        mock_simulate: Mocked CVD simulation function.
+        mock_daltonize: Mocked daltonization function.
+        preview_image_path: Path to the test image.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    simulated = Image.new("RGBA", (10, 10))
+    corrected = Image.new("RGBA", (10, 10))
+    mock_simulate.return_value = simulated
+    mock_daltonize.return_value = corrected
+
+    DaltonizerGUI.load_preview(preview_gui, str(preview_image_path))
+
+    assert isinstance(preview_gui.preview_source, Image.Image)
+    assert preview_gui.preview_source.mode == "RGBA"
+    assert preview_gui.preview_simulated is simulated
+    assert preview_gui.preview_corrected is corrected
+
+    mock_simulate.assert_called_once_with(
+        preview_gui.preview_source,
+        "Deuteranopia",
+        100
+    )
+    mock_daltonize.assert_called_once_with(
+        preview_gui.preview_source,
+        "Deuteranopia",
+        100
+    )
+    preview_gui.update_preview.assert_called_once_with(PreviewUpdate.ALL)
+
+
+# Verify loading an image preserves its dimensions.
+# Input: preview_image_path - Path, path to the test image
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertion verifies source dimensions
+def test_load_preview_preserves_source_dimensions(
+    preview_image_path: Path,
+    preview_gui: Mock
+) -> None:
+    """Test that loading an image preserves its source dimensions.
+
+    Args:
+        preview_image_path: Path to the test image.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    DaltonizerGUI.load_preview(preview_gui, str(preview_image_path))
+
+    assert preview_gui.preview_source.size == (3, 3)
+
+
+# Verify loading no path does not change the preview.
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertions verify no preview work occurs
+@patch("gui.daltonize_image")
+@patch("gui.simulate_cvd")
+def test_load_preview_without_path_does_nothing(
+    mock_simulate: Mock,
+    mock_daltonize: Mock,
+    preview_gui: Mock
+) -> None:
+    """Test that loading a missing path does nothing.
+
+    Args:
+        mock_simulate: Mocked CVD simulation function.
+        mock_daltonize: Mocked daltonization function.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    preview_gui.preview_source = None
+
+    DaltonizerGUI.load_preview(preview_gui, None)
+
+    assert preview_gui.preview_source is None
+    mock_simulate.assert_not_called()
+    mock_daltonize.assert_not_called()
+    preview_gui.update_preview.assert_not_called()
+
+
+# Verify only the requested preview is regenerated.
+# Input: preview_image - Image.Image, source image for preview generation
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertions verify only simulation is regenerated
+@patch("gui.daltonize_image")
+@patch("gui.simulate_cvd")
+def test_cvd_severity_updates_only_simulation(
+    mock_simulate: Mock,
+    mock_daltonize: Mock,
+    preview_image: Image.Image,
+    preview_gui: Mock
+) -> None:
+    """Test that changing CVD severity only regenerates simulation.
+
+    Args:
+        mock_simulate: Mocked CVD simulation function.
+        mock_daltonize: Mocked daltonization function.
+        preview_image: Source image for preview generation.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    preview_gui.preview_source = preview_image
+    preview_gui.cvd_severity.get.return_value = 50
+
+    DaltonizerGUI.update_severity(preview_gui, "50")
+
+    mock_simulate.assert_called_once_with(preview_image, "Deuteranopia", 50)
+    mock_daltonize.assert_not_called()
+
+
+# Verify only the requested correction is regenerated.
+# Input: preview_image - Image.Image, source image for preview generation
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertions verify only correction is regenerated
+@patch("gui.daltonize_image")
+@patch("gui.simulate_cvd")
+def test_correction_strength_updates_only_correction(
+    mock_simulate: Mock,
+    mock_daltonize: Mock,
+    preview_image: Image.Image,
+    preview_gui: Mock
+) -> None:
+    """Test that changing correction strength only regenerates correction.
+
+    Args:
+        mock_simulate: Mocked CVD simulation function.
+        mock_daltonize: Mocked daltonization function.
+        preview_image: Source image for preview generation.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    preview_gui.preview_source = preview_image
+    preview_gui.correction_strength.get.return_value = 50
+
+    DaltonizerGUI.update_strength(preview_gui, "50")
+
+    mock_simulate.assert_not_called()
+    mock_daltonize.assert_called_once_with(preview_image, "Deuteranopia", 50)
+
+
+# Verify update_preview uses cached images rather than recalculating them.
+# Input: preview_image - Image.Image, source image for preview display
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertions verify cached images are used
+@patch("gui.ImageTk.PhotoImage")
+def test_update_preview_uses_cached_images(
+    mock_photo_image: Mock,
+    preview_image: Image.Image,
+    preview_gui: Mock
+) -> None:
+    """Test that displaying previews uses cached transformed images.
+
+    Args:
+        mock_photo_image: Mocked PhotoImage constructor.
+        preview_image: Source image for preview display.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    preview_gui.preview_source = preview_image
+    preview_gui.preview_simulated = preview_image.copy()
+    preview_gui.preview_corrected = preview_image.copy()
+    mock_photo_image.side_effect = [ "simulated", "corrected", "original"]
+
+    DaltonizerGUI.update_preview(preview_gui, PreviewUpdate.ALL)
+
+    assert preview_gui.preview_photo_original == "original"
+    assert preview_gui.preview_photo_simulated == "simulated"
+    assert preview_gui.preview_photo_corrected == "corrected"
+    assert preview_gui.preview_original_label.config.called
+    assert preview_gui.preview_simulated_label.config.called
+    assert preview_gui.preview_corrected_label.config.called
+
+
+# Verify a simulation-only update does not replace other PhotoImage objects.
+# Input: preview_image - Image.Image, source image for preview display
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertions verify selective preview updating
+@patch("gui.ImageTk.PhotoImage")
+def test_update_preview_simulation_only_updates_simulation(
+    mock_photo_image: Mock,
+    preview_image: Image.Image,
+    preview_gui: Mock
+) -> None:
+    """Test that simulation-only updates leave other previews unchanged.
+
+    Args:
+        mock_photo_image: Mocked PhotoImage constructor.
+        preview_image: Source image for preview display.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    preview_gui.preview_source = preview_image
+    preview_gui.preview_simulated = preview_image.copy()
+    preview_gui.preview_corrected = preview_image.copy()
+    preview_gui.preview_photo_original = "old original"
+    preview_gui.preview_photo_corrected = "old corrected"
+    mock_photo_image.return_value = "new simulated"
+
+    DaltonizerGUI.update_preview(preview_gui, PreviewUpdate.SIMULATION)
+
+    assert preview_gui.preview_photo_original == "old original"
+    assert preview_gui.preview_photo_simulated == "new simulated"
+    assert preview_gui.preview_photo_corrected == "old corrected"
+    preview_gui.preview_simulated_label.config.assert_called_once()
+
+
+# Verify a correction-only update does not replace other PhotoImage objects.
+# Input: preview_image - Image.Image, source image for preview display
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertions verify selective preview updating
+@patch("gui.ImageTk.PhotoImage")
+def test_update_preview_correction_only_updates_correction(
+    mock_photo_image: Mock,
+    preview_image: Image.Image,
+    preview_gui: Mock
+) -> None:
+    """Test that correction-only updates leave other previews unchanged.
+
+    Args:
+        mock_photo_image: Mocked PhotoImage constructor.
+        preview_image: Source image for preview display.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    preview_gui.preview_source = preview_image
+    preview_gui.preview_simulated = preview_image.copy()
+    preview_gui.preview_corrected = preview_image.copy()
+    preview_gui.preview_photo_original = "old original"
+    preview_gui.preview_photo_simulated = "old simulated"
+    mock_photo_image.return_value = "new corrected"
+
+    DaltonizerGUI.update_preview(preview_gui, PreviewUpdate.CORRECTION)
+
+    assert preview_gui.preview_photo_original == "old original"
+    assert preview_gui.preview_photo_simulated == "old simulated"
+    assert preview_gui.preview_photo_corrected == "new corrected"
+    preview_gui.preview_corrected_label.config.assert_called_once()
+
+
+# Verify resize events schedule one deferred preview update.
+# Input: preview_gui - Mock, mocked GUI object
+# Input: event - Mock, Tkinter Configure event
+# Output: None, assertion verifies deferred update scheduling
+def test_on_preview_resize_schedules_update(preview_gui: Mock) -> None:
+    """Test that preview resizing schedules a deferred update.
+
+    Args:
+        preview_gui: Mocked GUI object.
+        event: Mocked Tkinter Configure event.
+
+    Returns:
+        None.
+    """
+    event = Mock()
+    preview_gui.preview_source = Image.new("RGB", (10, 10))
+    preview_gui.root.after_idle.return_value = "job-1"
+
+    DaltonizerGUI.on_preview_resize(preview_gui, event)
+
+    preview_gui.root.after_idle.assert_called_once_with(
+        preview_gui.update_preview,
+        PreviewUpdate.ALL
+    )
+    assert preview_gui.preview_resize_job == "job-1"
+
+
+# Verify an existing resize callback is cancelled before a new one is scheduled.
+# Input: preview_gui - Mock, GUI object with a pending resize callback
+# Output: None, assertion verifies cancellation and replacement
+def test_on_preview_resize_cancels_existing_update(preview_gui: Mock) -> None:
+    """Test that an existing resize callback is cancelled before replacement.
+
+    Args:
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    event = Mock()
+    preview_gui.preview_source = Image.new("RGB", (10, 10))
+    preview_gui.preview_resize_job = "old-job"
+    preview_gui.root.after_idle.return_value = "new-job"
+
+    DaltonizerGUI.on_preview_resize(preview_gui, event)
+
+    preview_gui.root.after_cancel.assert_called_once_with("old-job")
+    assert preview_gui.preview_resize_job == "new-job"
+
+
+# Verify preview generation produces valid PIL images through the real pipeline.
+# Input: preview_image_path - str, source image path for preview generation
+# Input: preview_gui - Mock, mocked GUI object
+# Output: None, assertions verify generated image properties
+def test_generate_preview_images_integration(
+    preview_image: Image.Image,
+    preview_image_path: Path,
+    preview_gui: Mock
+) -> None:
+    """Test preview generation using the real image-processing pipeline.
+
+    Args:
+        preview_image_path: Source image path for preview generation.
+        preview_gui: Mocked GUI object.
+
+    Returns:
+        None.
+    """
+    DaltonizerGUI.load_preview(preview_gui, str(preview_image_path))
+
+    assert isinstance(preview_gui.preview_simulated, Image.Image)
+    assert isinstance(preview_gui.preview_corrected, Image.Image)
+    assert preview_gui.preview_simulated.size == preview_image.size
+    assert preview_gui.preview_corrected.size == preview_image.size
+    assert preview_gui.preview_simulated.mode == "RGBA"
+    assert preview_gui.preview_corrected.mode == "RGBA"
+
+
+# Verify every supported CVD type can generate both preview transformations.
+# Input: preview_image - Image.Image, source image for preview generation
+# Input: preview_gui - Mock, mocked GUI object
+# Input: cvd_type - str, supported colour-vision deficiency type
+# Output: None, assertions verify successful processing
+@pytest.mark.parametrize("cvd_type", ["Protanopia", "Deuteranopia", "Tritanopia"])
+def test_generate_preview_images_all_cvd_types(
+    preview_image: Image.Image,
+    preview_image_path: str,
+    preview_gui: Mock,
+    cvd_type: str
+) -> None:
+    """Test preview generation for every supported CVD type.
+
+    Args:
+        preview_image: Source image for preview generation.
+        preview_image_path: Path to preview_image
+        preview_gui: Mocked GUI object.
+        cvd_type: Supported colour-vision deficiency type.
+
+    Returns:
+        None.
+    """
+    preview_gui.cvd_type.get.return_value = cvd_type
+    DaltonizerGUI.load_preview(preview_gui, preview_image_path)
+
+    assert isinstance(preview_gui.preview_simulated, Image.Image)
+    assert isinstance(preview_gui.preview_corrected, Image.Image)
+    assert preview_gui.preview_simulated.size == preview_image.size
+    assert preview_gui.preview_corrected.size == preview_image.size
