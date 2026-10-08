@@ -3,15 +3,9 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from enum import Enum
 from PIL import Image, ImageOps, ImageTk
+from pathlib import Path
 from daltonizer import daltonize_image, simulate_cvd
-
-class PreviewUpdate(Enum):
-    """Define the types of preview updates."""
-    SIMULATION = "simulation"
-    CORRECTION = "correction"
-    ALL = "all"
 
 class DaltonizerGUI:
 
@@ -31,17 +25,20 @@ class DaltonizerGUI:
         self.correction_strength = tk.IntVar(value=100)
         self.status = tk.StringVar(value="Ready")
         self.progress_value = tk.DoubleVar(value=0)
+        self.description = None
 
         # Image display
-        self.preview_source = None
+        self.preview_source: Image.Image | None = None
 
-        self.preview_original = None
-        self.preview_simulated = None
-        self.preview_corrected = None
+        self.preview_original: Image.Image | None = None
+        self.preview_simulated: Image.Image | None = None
+        self.preview_corrected: Image.Image | None = None
+        self.preview_correct_sim: Image.Image | None = None
 
-        self.preview_photo_original = None
-        self.preview_photo_simulated = None
-        self.preview_photo_corrected = None
+        self.preview_photo_original: ImageTk.PhotoImage | None = None
+        self.preview_photo_simulated: ImageTk.PhotoImage | None = None
+        self.preview_photo_corrected: ImageTk.PhotoImage | None = None
+        self.preview_photo_correct_sim: ImageTk.PhotoImage | None = None
 
         self.preview_resize_job = None
         self.preview_frame = None
@@ -60,17 +57,17 @@ class DaltonizerGUI:
         main.pack(fill="both", expand=True)
 
         # Title and Description
-        title = ttk.Label(main, text="Daltonizer", anchor="center", justify="center", font=("TkDefaultFont", 18, "bold"))
-        title.grid(row=0, column=0, sticky="new", pady=5)
+        # title = ttk.Label(main, text="Daltonizer", anchor="center", justify="center", font=("TkDefaultFont", 18, "bold"))
+        # title.grid(row=0, column=0, pady=5)
 
-        description = ttk.Label(main,
+        self.description = ttk.Label(main,
             text=(
                 "Convert images to make colours easier to "
                 "distinguish for people with colour-vision deficiency."
             ),
-            wraplength=480, justify="center"
+            wraplength=480, justify="center", anchor="center", font=("TkDefaultFont", 10, "bold")
         )
-        description.grid(row=1, column=0, sticky="new", pady=5)
+        self.description.grid(row=1, column=0, pady=5)
 
         # Input
         input_frame = ttk.LabelFrame(main, text="Input Image(s)", padding=10)
@@ -153,7 +150,7 @@ class DaltonizerGUI:
         # Preview Images
         self.create_preview_widgets(main)
 
-        main.rowconfigure(0, weight=1)
+        # main.rowconfigure(0, weight=1)
         main.rowconfigure(1, weight=1)
         main.rowconfigure(8, weight=1)
         main.columnconfigure(0, weight=1)
@@ -172,28 +169,27 @@ class DaltonizerGUI:
             None.
         """
         preview_frame = ttk.LabelFrame(main, text="Preview")
-        preview_frame.grid(row=8, column=0, sticky="nsew", pady=5)
+        preview_frame.grid(row=8, column=0, sticky="nsew", ipadx=2, ipady=5)
 
         preview_columns = (
             ("Original", "preview_original_label"),
             ("Colour-Blind Simulation", "preview_simulated_label"),
             ("Colour Corrected", "preview_corrected_label"),
+            ("Corrected Simulation", "preview_correct_sim_label"),
         )
 
         for column, (title, attribute) in enumerate(preview_columns):
             title_label = ttk.Label(preview_frame, text=title, anchor="center")
-            title_label.grid(row=0, column=column, sticky="ew")
+            title_label.grid(row=0, column=column, sticky="nsew")
 
             label = ttk.Label(preview_frame, text="No image selected", anchor="center")
             label.grid(row=1, column=column, sticky="nsew")
 
             setattr(self, attribute, label)
 
-        preview_frame.columnconfigure(0, weight=1)
-        preview_frame.columnconfigure(1, weight=1)
-        preview_frame.columnconfigure(2, weight=1)
+            preview_frame.columnconfigure(column, weight=1)
+
         preview_frame.rowconfigure(0, weight=1)
-        preview_frame.rowconfigure(1, weight=1)
 
         self.preview_resize_job = None
         self.preview_frame = preview_frame
@@ -218,9 +214,7 @@ class DaltonizerGUI:
         if self.preview_resize_job is not None:
             self.root.after_cancel(self.preview_resize_job)
 
-        self.preview_resize_job = self.root.after_idle(
-            self.update_preview, PreviewUpdate.ALL
-        )
+        self.preview_resize_job = self.root.after_idle(self.update_preview)
 
 
     # Resize an image to fit within the preview dimensions without distortion.
@@ -282,29 +276,32 @@ class DaltonizerGUI:
             self.preview_source = source.convert("RGBA")
 
         self.preview_simulated = simulate_cvd(
-            self.preview_source.copy(),
+            self.preview_source,
             self.cvd_type.get(),
             self.cvd_severity.get()
         )
 
         self.preview_corrected = daltonize_image(
-            self.preview_source.copy(),
+            self.preview_source,
             self.cvd_type.get(),
             self.correction_strength.get()
         )
 
-        self.update_preview(PreviewUpdate.ALL)
+        self.preview_correct_sim = simulate_cvd(
+            self.preview_corrected,
+            self.cvd_type.get(),
+            self.cvd_severity.get()
+        )
+
+        self.description.grid_remove()
+        self.update_preview()
 
 
     # Update the preview images affected by a settings change.
     # Input: update_type - str, preview component to regenerate
     # Output: None, updates the requested preview image
-    def update_preview(self, update_type: str = "all") -> None:
+    def update_preview(self) -> None:
         """Update the preview images affected by a settings change.
-
-        Args:
-            update_type: Preview component to regenerate. Valid values are
-                "simulation", "correction", or "all".
 
         Returns:
             None.
@@ -314,22 +311,23 @@ class DaltonizerGUI:
 
         self.root.update_idletasks()
 
-        new_dimensions = (self.preview_frame.winfo_width() // 3, self.preview_frame.winfo_height() - 50)
+        new_dimensions = ((self.preview_frame.winfo_width()//4)-4, self.preview_frame.winfo_height()-60)
 
-        if update_type in (PreviewUpdate.SIMULATION, PreviewUpdate.ALL):
-            simulated_preview = self.prepare_preview_image(self.preview_simulated, new_dimensions)
-            self.preview_photo_simulated = ImageTk.PhotoImage(simulated_preview)
-            self.preview_simulated_label.config(image=self.preview_photo_simulated, text="")
+        correct_sim_preview = self.prepare_preview_image(self.preview_correct_sim, new_dimensions)
+        self.preview_photo_correct_sim = ImageTk.PhotoImage(correct_sim_preview)
+        self.preview_correct_sim_label.config(image=self.preview_photo_correct_sim, text="")
 
-        if update_type in (PreviewUpdate.CORRECTION, PreviewUpdate.ALL):
-            corrected_preview = self.prepare_preview_image(self.preview_corrected, new_dimensions)
-            self.preview_photo_corrected = ImageTk.PhotoImage(corrected_preview)
-            self.preview_corrected_label.config(image=self.preview_photo_corrected, text="")
+        simulated_preview = self.prepare_preview_image(self.preview_simulated, new_dimensions)
+        self.preview_photo_simulated = ImageTk.PhotoImage(simulated_preview)
+        self.preview_simulated_label.config(image=self.preview_photo_simulated, text="")
 
-        if update_type == PreviewUpdate.ALL:
-            original_preview = self.prepare_preview_image(self.preview_source.copy(), new_dimensions)
-            self.preview_photo_original = ImageTk.PhotoImage(original_preview)
-            self.preview_original_label.config(image=self.preview_photo_original, text="")
+        corrected_preview = self.prepare_preview_image(self.preview_corrected, new_dimensions)
+        self.preview_photo_corrected = ImageTk.PhotoImage(corrected_preview)
+        self.preview_corrected_label.config(image=self.preview_photo_corrected, text="")
+
+        original_preview = self.prepare_preview_image(self.preview_source, new_dimensions)
+        self.preview_photo_original = ImageTk.PhotoImage(original_preview)
+        self.preview_original_label.config(image=self.preview_photo_original, text="")
         
         self.preview_resize_job = None
 
@@ -360,9 +358,10 @@ class DaltonizerGUI:
         )
 
         if path:
+            path = os.path.normpath(path)
             self.input_path.set(path)
             directory = os.path.dirname(path)
-            self.output_path.set(os.path.join(directory, "Daltonized"))
+            self.output_path.set(str(Path(directory, "Daltonized")))
             self.load_preview(path)
 
 
@@ -380,8 +379,9 @@ class DaltonizerGUI:
         if not path:
             return
 
+        path = os.path.normpath(path)
         self.input_path.set(path)
-        self.output_path.set(os.path.join(path, "Daltonized"))
+        self.output_path.set(str(Path(path, "Daltonized")))
 
         images = self.get_images(path)
 
@@ -400,7 +400,7 @@ class DaltonizerGUI:
 
 
     # Clear all preview images and restore their placeholder text.
-    # Input: None, uses the three preview labels
+    # Input: None, uses the four preview labels
     # Output: None, removes the currently displayed preview images
     def clear_preview(self) -> None:
         """Clear all preview images.
@@ -412,10 +412,14 @@ class DaltonizerGUI:
         self.preview_photo_original = None
         self.preview_photo_simulated = None
         self.preview_photo_corrected = None
+        self.preview_correct_sim = None
 
         self.preview_original_label.config(image="", text="No image selected")
         self.preview_simulated_label.config(image="", text="No image selected")
         self.preview_corrected_label.config(image="", text="No image selected")
+        self.preview_correct_sim_label.config(image="", text="No image selected")
+
+        self.description.grid()
         
 
     # Update the correction strength and refresh the preview.
@@ -442,7 +446,12 @@ class DaltonizerGUI:
             self.cvd_type.get(),
             self.correction_strength.get()
         )
-        self.update_preview(PreviewUpdate.CORRECTION)
+        self.preview_correct_sim = simulate_cvd(
+            self.preview_corrected,
+            self.cvd_type.get(),
+            self.cvd_severity.get()
+        )
+        self.update_preview()
 
 
     # Update the cvd severity and refresh the preview.
@@ -469,7 +478,12 @@ class DaltonizerGUI:
             self.cvd_type.get(),
             self.cvd_severity.get()
         )
-        self.update_preview(PreviewUpdate.SIMULATION)
+        self.preview_correct_sim = simulate_cvd(
+            self.preview_corrected,
+            self.cvd_type.get(),
+            self.cvd_severity.get()
+        )
+        self.update_preview()
 
 
     # Refresh the preview after the colour-vision deficiency changes.
@@ -501,7 +515,12 @@ class DaltonizerGUI:
             self.cvd_type.get(),
             self.correction_strength.get()
         )
-        self.update_preview(PreviewUpdate.ALL)
+        self.preview_correct_sim = simulate_cvd(
+            self.preview_corrected,
+            self.cvd_type.get(),
+            self.cvd_severity.get()
+        )
+        self.update_preview()
 
 
     # Find images
@@ -687,8 +706,8 @@ def create_window(test_mode: bool = False) -> tk.Tk:
     
     root = tk.Tk() 
     root.title("Daltonizer") 
-    root.geometry("480x650") 
-    root.minsize(480, 650)
+    root.geometry("600x650") 
+    root.minsize(600,650)
     if test_mode: 
         root.geometry("800x900+10+10")
 
