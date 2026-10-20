@@ -2,10 +2,13 @@ import os
 import sys
 import threading
 import tkinter as tk
+import numpy as np
 from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageOps, ImageTk
 from pathlib import Path
-from daltonizer import daltonize_image, simulate_cvd
+from concurrent.futures import Future, ThreadPoolExecutor
+from queue import Empty, Queue
+from daltonizer import error_diffusion, simulate_cvd, achromatic_daltonize, naive_error_boost
 
 class DaltonizerGUI:
 
@@ -19,13 +22,13 @@ class DaltonizerGUI:
         self.running = False
         self.input_path = tk.StringVar()
         self.output_path = tk.StringVar()
-        self.cvd_type = tk.StringVar(value="Deuteranopia")
-        self.cvd_type.trace_add("write", self.update_cvd_preview)
+        self.cvd_type = tk.StringVar(value="Protanopia")
         self.cvd_severity = tk.IntVar(value=100)
         self.correction_strength = tk.IntVar(value=100)
         self.status = tk.StringVar(value="Ready")
         self.progress_value = tk.DoubleVar(value=0)
         self.description = None
+        self.daltonization_method = tk.StringVar(value="Error Diffusion")
 
         # Image display
         self.preview_source: Image.Image | None = None
@@ -42,6 +45,16 @@ class DaltonizerGUI:
 
         self.preview_resize_job = None
         self.preview_frame = None
+
+        self.preview_executor = ThreadPoolExecutor(max_workers=1)
+        self.preview_future: Future | None = None
+        self.preview_generation = 0
+
+        self.processing_executor = ThreadPoolExecutor(max_workers=1)
+        self.processing_queue: Queue[tuple[str, int, str]] = Queue()
+        self.processing_future: Future | None = None
+        self.processing_cancel = threading.Event()
+        self.closing = False
 
         # Build interface
         self.create_widgets()
@@ -97,23 +110,42 @@ class DaltonizerGUI:
         settings_frame = ttk.LabelFrame(main, text="Simulation and Correction", padding=10)
         settings_frame.grid(row=4, column=0, sticky="ew", pady=10)
 
-        ttk.Label(settings_frame, text="Colour-vision Deficiency:"
+        ttk.Label(settings_frame, text="Colour-Vision Deficiency:"
                   ).grid(row=0, column=0, sticky="ew", padx=5, pady=5)
 
-        cvd_menu = ttk.Combobox(settings_frame, textvariable=self.cvd_type,
-            values=["Protanopia", "Deuteranopia", "Tritanopia"],
-            state="readonly", width=18
+        self.cvd_menu = ttk.Combobox(settings_frame, textvariable=self.cvd_type,
+            values=["Protanopia", "Deuteranopia", "Tritanopia"],  width=18,
+            state="readonly"
         )
-        cvd_menu.grid(row=0, column=1, sticky="w", padx=5, pady=5)
+        self.cvd_menu.grid(row=0, column=1, sticky="ew", padx=5, pady=5)
+        self.cvd_menu.bind("<<ComboboxSelected>>", self.on_daltonization_method_changed)
+
+        # Correction Method
+        ttk.Label(settings_frame, text="Daltonization Method:"
+                  ).grid(row=1, column=0, sticky="ew", padx=5, pady=5)
+
+        # dalton_frame = ttk.Frame(settings_frame)
+        # dalton_frame.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
+
+        self.dalton_method_menu = ttk.Combobox(settings_frame, 
+            textvariable=self.daltonization_method, state="readonly",
+            values=("Error Diffusion", "Naive Error Boost", "Achromatic Contrast"), width=18
+        )
+        self.dalton_method_menu.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
+        self.dalton_method_menu.bind("<<ComboboxSelected>>",
+            self.on_daltonization_method_changed
+        )
+        self.cvd_warning = ttk.Label(settings_frame, text="", foreground="orange")
+        self.cvd_warning.grid(row=1, column=2, sticky="ew", padx=5, pady=5)
 
         # CVD Severity
         ttk.Label(settings_frame, text="Deficiency Severity:"
-                    ).grid(row=1, column=0, sticky="w", padx=5, pady=5)
+                    ).grid(row=2, column=0, sticky="ew", padx=5, pady=5)
 
         severity_frame = ttk.Frame(settings_frame)
-        severity_frame.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
+        severity_frame.grid(row=2, column=1, sticky="ew", padx=5, pady=5)
 
-        self.severity_scale = ttk.Scale(severity_frame, from_=0, to=100, 
+        self.severity_scale = ttk.Scale(severity_frame, from_=0, to=200,
             orient="horizontal", command=self.update_severity)
         self.severity_scale.grid(row=0, column=0)
 
@@ -122,13 +154,13 @@ class DaltonizerGUI:
         self.severity_scale.set(self.cvd_severity.get())
 
         # Correction Strength
-        ttk.Label(settings_frame, text="Correction Strength:"
-                  ).grid(row=2, column=0, sticky="w", padx=5, pady=5)
+        self.correction_label = ttk.Label(settings_frame, text="Correction Strength:")
+        self.correction_label.grid(row=3, column=0, sticky="w", padx=5, pady=5)
 
         strength_frame = ttk.Frame(settings_frame)
-        strength_frame.grid(row=2, column=1, sticky="ew", padx=5, pady=5)
+        strength_frame.grid(row=3, column=1, sticky="ew", padx=5, pady=5)
 
-        self.strength_scale = ttk.Scale(strength_frame, from_=0, to=100, 
+        self.strength_scale = ttk.Scale(strength_frame, from_=0, to=200,
             orient="horizontal", command=self.update_strength)
         self.strength_scale.grid(row=0, column=0)
 
@@ -200,7 +232,8 @@ class DaltonizerGUI:
     # Input: event - tk.Event, Tkinter configure event
     # Output: None, schedules the preview to resize
     def on_preview_resize(self, event: tk.Event) -> None:
-        """Schedule a preview refresh after the preview area changes size.
+        """
+        Schedule a preview refresh after the preview area changes size.
 
         Args:
             event: Tkinter configure event containing the new frame dimensions.
@@ -275,26 +308,22 @@ class DaltonizerGUI:
         with Image.open(image_path) as source:
             self.preview_source = source.convert("RGBA")
 
-        self.preview_simulated = simulate_cvd(
-            self.preview_source,
-            self.cvd_type.get(),
-            self.cvd_severity.get()
-        )
+        # self.preview_simulated = simulate_cvd(
+        #     self.preview_source,
+        #     self.cvd_type.get(),
+        #     self.cvd_severity.get()
+        # )
 
-        self.preview_corrected = daltonize_image(
-            self.preview_source,
-            self.cvd_type.get(),
-            self.correction_strength.get()
-        )
+        # self.preview_corrected = self.correct_image(self.preview_source)
 
-        self.preview_correct_sim = simulate_cvd(
-            self.preview_corrected,
-            self.cvd_type.get(),
-            self.cvd_severity.get()
-        )
+        # self.preview_correct_sim = simulate_cvd(
+        #     self.preview_corrected,
+        #     self.cvd_type.get(),
+        #     self.cvd_severity.get()
+        # )
 
         self.description.grid_remove()
-        self.update_preview()
+        self.start_preview_calculation()
 
 
     # Update the preview images affected by a settings change.
@@ -328,13 +357,44 @@ class DaltonizerGUI:
         original_preview = self.prepare_preview_image(self.preview_source, new_dimensions)
         self.preview_photo_original = ImageTk.PhotoImage(original_preview)
         self.preview_original_label.config(image=self.preview_photo_original, text="")
+
+        # print("Original")
+        # print(np.asarray(self.preview_source))
+        # print("Sim")
+        # print(np.asarray(self.preview_simulated))
+        # print("Fix")
+        # print(np.asarray(self.preview_corrected))
+        # print("Fix Sim")
+        # print(np.asarray(self.preview_correct_sim))
         
         self.preview_resize_job = None
 
 
+    # Clear all preview images and restore their placeholder text.
+    # Input: None, uses the four preview labels
+    # Output: None, removes the currently displayed preview images
+    def clear_preview(self) -> None:
+        """Clear all preview images.
+
+        Returns:
+            None.
+        """
+        self.preview_source = None
+        self.preview_photo_original = None
+        self.preview_photo_simulated = None
+        self.preview_photo_corrected = None
+        self.preview_correct_sim = None
+
+        self.preview_original_label.config(image="", text="No image selected")
+        self.preview_simulated_label.config(image="", text="No image selected")
+        self.preview_corrected_label.config(image="", text="No image selected")
+        self.preview_correct_sim_label.config(image="", text="No image selected")
+
+        self.description.grid()
+            
+
     # File selection
     def select_file(self):
-
         path = filedialog.askopenfilename(
             title="Select image",
             filetypes=[
@@ -392,35 +452,11 @@ class DaltonizerGUI:
 
 
     def select_output_folder(self):
-
         path = filedialog.askdirectory(title="Select output folder")
 
         if path:
             self.output_path.set(path)
 
-
-    # Clear all preview images and restore their placeholder text.
-    # Input: None, uses the four preview labels
-    # Output: None, removes the currently displayed preview images
-    def clear_preview(self) -> None:
-        """Clear all preview images.
-
-        Returns:
-            None.
-        """
-        self.preview_source = None
-        self.preview_photo_original = None
-        self.preview_photo_simulated = None
-        self.preview_photo_corrected = None
-        self.preview_correct_sim = None
-
-        self.preview_original_label.config(image="", text="No image selected")
-        self.preview_simulated_label.config(image="", text="No image selected")
-        self.preview_corrected_label.config(image="", text="No image selected")
-        self.preview_correct_sim_label.config(image="", text="No image selected")
-
-        self.description.grid()
-        
 
     # Update the correction strength and refresh the preview.
     # Input: value - str | float, slider value supplied by Tkinter
@@ -436,22 +472,22 @@ class DaltonizerGUI:
         """
         value = int(float(value))
         self.correction_strength.set(value)
-        self.strength_label.config(text=f"{value}%")
+        if(self.daltonization_method.get() == "Achromatic Contrast"):
+            self.strength_label.config(text=f"{value * 15}")
+        else:
+            self.strength_label.config(text=f"{value}%")
 
         if self.preview_source is None:
             return
 
-        self.preview_corrected = daltonize_image(
-            self.preview_source,
-            self.cvd_type.get(),
-            self.correction_strength.get()
-        )
-        self.preview_correct_sim = simulate_cvd(
-            self.preview_corrected,
-            self.cvd_type.get(),
-            self.cvd_severity.get()
-        )
-        self.update_preview()
+        # self.preview_corrected = self.correct_image(self.preview_source)
+
+        # self.preview_correct_sim = simulate_cvd(
+        #     self.preview_corrected,
+        #     self.cvd_type.get(),
+        #     self.cvd_severity.get()
+        # )
+        self.start_preview_calculation()
 
 
     # Update the cvd severity and refresh the preview.
@@ -473,17 +509,18 @@ class DaltonizerGUI:
         if self.preview_source is None:
             return
 
-        self.preview_simulated = simulate_cvd(
-            self.preview_source,
-            self.cvd_type.get(),
-            self.cvd_severity.get()
-        )
-        self.preview_correct_sim = simulate_cvd(
-            self.preview_corrected,
-            self.cvd_type.get(),
-            self.cvd_severity.get()
-        )
-        self.update_preview()
+        # self.preview_simulated = simulate_cvd(
+        #     self.preview_source,
+        #     self.cvd_type.get(),
+        #     self.cvd_severity.get()
+        # )
+        # self.preview_corrected = self.correct_image(self.preview_source)
+        # self.preview_correct_sim = simulate_cvd(
+        #     self.preview_corrected,
+        #     self.cvd_type.get(),
+        #     self.cvd_severity.get()
+        # )
+        self.start_preview_calculation()
 
 
     # Refresh the preview after the colour-vision deficiency changes.
@@ -491,36 +528,32 @@ class DaltonizerGUI:
     # Input: index - str, Tkinter trace index
     # Input: mode - str, Tkinter trace operation
     # Output: None, regenerates the simulated and corrected previews
-    def update_cvd_preview(self, name: str, index: str, mode: str) -> None:
-        """Refresh the preview when the selected deficiency changes.
+    # def update_cvd_preview(self, name: str, index: str, mode: str) -> None:
+    #     """Refresh the preview when the selected deficiency changes.
 
-        Args:
-            name: Tkinter variable name supplied by the trace callback.
-            index: Tkinter trace index supplied by the trace callback.
-            mode: Tkinter trace operation supplied by the trace callback.
+    #     Args:
+    #         name: Tkinter variable name supplied by the trace callback.
+    #         index: Tkinter trace index supplied by the trace callback.
+    #         mode: Tkinter trace operation supplied by the trace callback.
 
-        Returns:
-            None.
-        """
-        if self.preview_source is None:
-            return
+    #     Returns:
+    #         None.
+    #     """
+    #     if self.preview_source is None:
+    #         return
 
-        self.preview_simulated = simulate_cvd(
-            self.preview_source,
-            self.cvd_type.get(),
-            self.cvd_severity.get()
-        )
-        self.preview_corrected = daltonize_image(
-            self.preview_source,
-            self.cvd_type.get(),
-            self.correction_strength.get()
-        )
-        self.preview_correct_sim = simulate_cvd(
-            self.preview_corrected,
-            self.cvd_type.get(),
-            self.cvd_severity.get()
-        )
-        self.update_preview()
+    #     self.preview_simulated = simulate_cvd(
+    #         self.preview_source,
+    #         self.cvd_type.get(),
+    #         self.cvd_severity.get()
+    #     )
+    #     self.preview_corrected = self.correct_image(self.preview_source)
+    #     self.preview_correct_sim = simulate_cvd(
+    #         self.preview_corrected,
+    #         self.cvd_type.get(),
+    #         self.cvd_severity.get()
+    #     )
+    #     self.update_preview()
 
 
     # Find images
@@ -562,6 +595,81 @@ class DaltonizerGUI:
 
         return images
 
+    # Apply the currently selected daltonization algorithm.
+    # Input: image - Image.Image, source image to correct
+    # Output: Image.Image, corrected image
+    def correct_image(self, image: Image.Image) -> Image.Image:
+        """Apply the selected daltonization algorithm.
+
+        Args:
+            image: Source image to correct.
+
+        Returns:
+            Corrected image.
+        """
+        if self.daltonization_method.get() == "Achromatic Contrast":
+            return achromatic_daltonize(image, self.cvd_type.get(),
+                self.cvd_severity.get(), self.correction_strength.get() * 15)
+        elif self.daltonization_method.get() == "Naive Error Boost":
+            return naive_error_boost(image, self.cvd_type.get(), 
+                self.cvd_severity.get(), self.correction_strength.get())
+        else:
+            return error_diffusion(image, self.cvd_type.get(), 
+                self.cvd_severity.get(), self.correction_strength.get())
+
+
+    # Regenerate the corrected previews after changing the algorithm.
+    # Input: None
+    # Output: None, updates the corrected preview images
+    def on_daltonization_method_changed(self, event: object = None) -> None:
+        """
+        Regenerate corrected previews after changing algorithms.
+
+        Args:
+            event: Tkinter combobox selection event.
+
+        Returns:
+            None.
+        """
+        if self.daltonization_method.get() == "Achromatic Contrast": 
+            available_types = ("Protanopia", "Deuteranopia") 
+            label = "Iterations:"
+            count = f"{int(float(self.strength_scale.get() * 15))}"
+        else: 
+            available_types = ("Protanopia", "Deuteranopia", "Tritanopia")
+            label = "Correction Strength:"
+            count = f"{int(float(self.strength_scale.get()))}%"
+            
+
+        self.cvd_menu.configure(values=available_types)
+        self.correction_label.configure(text=label)
+        self.strength_label.config(text=count)
+        
+        if self.cvd_type.get() not in available_types: 
+            self.cvd_type.set("Protanopia")
+            self.cvd_warning.configure(
+                text="Tritanopia isn't supported by Achromatic Contrast; " \
+                "switched to Protanopia."
+            )
+        else:
+            self.cvd_warning.configure(text="")
+
+        if self.preview_source is None:
+            return
+        
+        # self.preview_simulated = simulate_cvd(
+        #     self.preview_source,
+        #     self.cvd_type.get(),
+        #     self.cvd_severity.get()
+        # )
+        # self.preview_corrected = self.correct_image(self.preview_source)
+        # self.preview_correct_sim = simulate_cvd(
+        #     self.preview_corrected,
+        #     self.cvd_type.get(),
+        #     self.cvd_severity.get()
+        # )
+        self.start_preview_calculation()
+
 
     # Start processing
     def start_processing(self):
@@ -597,21 +705,29 @@ class DaltonizerGUI:
             return
 
         os.makedirs(output_path, exist_ok=True)
+
+        if self.closing or self.processing_future is not None:
+            return
+
         self.process_button.config(state="disabled")
         self.progress_value.set(0)
         self.status.set(f"Processing 0 / {len(images)}...")
+        jobs = [(image_path, input_path, output_path) for image_path in images]
 
-        thread = threading.Thread(
-            target=self.process_images,
-            args=(
-                images,
-                input_path,
-                output_path
-            ),
-            daemon=True
+        if not jobs:
+            self.status.set("No images to process.")
+            return
+
+        self.processing_cancel.clear()
+        self.processing_had_errors = False
+        self.processing_queue = Queue()
+
+        self.processing_future = self.processing_executor.submit(
+            self.process_images_worker, jobs, self.processing_queue,
+            self.processing_cancel
         )
 
-        thread.start()
+        self.root.after(50, self.poll_processing_progress)
 
 
     # Process images
@@ -625,10 +741,9 @@ class DaltonizerGUI:
             for index, image_path in enumerate(images):
 
                 with Image.open(image_path) as source:
-
                     image = source.convert("RGBA")
 
-                corrected = daltonize_image(image, self.cvd_type.get(), self.correction_strength.get())
+                corrected = self.correct_image(image)
 
                 if input_is_folder:
 
@@ -649,11 +764,177 @@ class DaltonizerGUI:
                 completed = index + 1
                 self.root.after(0, self.update_progress, completed, total)
 
-            self.root.after(0, self.processing_finished, total)
-
         except Exception as exc:
 
             self.root.after(0, self.processing_failed, str(exc))
+
+
+    # Process images in the background and report progress.
+    # Input: jobs - list[tuple[Path, Path]], input and output paths
+    # Input: progress_queue - Queue[tuple[str, int, str]], progress message destination
+    # Input: cancel_event - Event, signals that processing should stop
+    # Output: int, number of successfully processed images
+    def process_images_worker(self, jobs: list[tuple[Image.Image, Path, Path]],
+        progress_queue: Queue[tuple[str, int, str]], cancel_event: threading.Event
+    ) -> int:
+        """
+            Process image files without accessing Tkinter widgets.
+        """
+        total = len(jobs)
+        completed = 0
+
+        for index, (image, input_path, output_path) in enumerate(jobs):
+            if cancel_event.is_set():
+                break
+
+            try:
+                self.process_images(image, input_path, output_path)
+
+            except Exception as error:
+                progress_queue.put((
+                    "error",
+                    int(index / total * 100),
+                    f"Failed: {input_path.name}: {error}"
+                ))
+                continue
+
+            completed += 1
+            progress = int((index + 1) / total * 100)
+            progress_queue.put((
+                "progress",
+                progress,
+                f"Processed {index + 1} of {total}: {input_path.name}"
+            ))
+
+        return completed
+
+
+    # Apply queued progress updates and detect worker completion.
+    # Input: None
+    # Output: None, updates UI and schedules polling if needed
+    def poll_processing_progress(self) -> None:
+        """
+        Update processing status without blocking Tkinter.
+        """
+        while True:
+            try:
+                message_type, _, _ = self.processing_queue.get_nowait()
+            except Empty:
+                break
+
+            if message_type == "error":
+                self.processing_had_errors = True
+
+        future = self.processing_future
+        if future is None:
+            return
+
+        if not future.done():
+            if not self.closing:
+                self.root.after(50, self.poll_processing_progress)
+            return
+
+        try:
+            completed = future.result()
+            if self.processing_cancel.is_set():
+                self.status.set(f"Cancelled after processing {completed} images.")
+            elif self.processing_had_errors:
+                self.processing_finished(completed)
+            else:
+                self.processing_finished(completed)
+        except Exception as error:
+            self.processing_failed(str(error))
+        finally:
+            self.processing_future = None
+
+
+    # Calculate all derived preview images without accessing Tkinter widgets.
+    # Input: source - Image.Image, original image to process
+    # Input: cvd_type - str, selected CVD type
+    # Input: severity - float, simulation severity percentage
+    # Input: strength - float, correction strength percentage
+    # Input: method - str, selected daltonization method
+    # Output: tuple[Image.Image, Image.Image, Image.Image], derived preview images
+    def calculate_preview_images(*args) -> tuple[Image.Image, Image.Image, Image.Image]:
+        """
+            Calculate the simulated, corrected, and corrected-simulated images.
+        """
+        source = args[1]
+        cvd_type = args[2]
+        severity = args[3]
+        strength = args[4]
+        method = args[5]
+        simulated = simulate_cvd(source, cvd_type, severity)
+
+        if method == "Achromatic Contrast":
+            corrected = achromatic_daltonize(source, cvd_type, strength)
+        elif method == "Naive Error Boost":
+            corrected = naive_error_boost(source, cvd_type, severity, strength)
+        else:
+            corrected = error_diffusion(source, cvd_type, severity, strength)
+
+        corrected_simulated = simulate_cvd(corrected, cvd_type, severity)
+
+        return simulated, corrected, corrected_simulated
+
+
+    # Start an asynchronous preview calculation.
+    # Input: None
+    # Output: None, submits work and schedules result polling
+    def start_preview_calculation(self) -> None:
+        """
+            Calculate previews in the background while keeping Tkinter responsive.
+        """
+        if self.preview_source is None:
+            return
+
+        self.preview_generation += 1
+        generation = self.preview_generation
+
+        if self.preview_future is not None:
+            self.preview_future.cancel()
+
+        source = self.preview_source.copy()
+        cvd_type = self.cvd_type.get()
+        severity = float(self.cvd_severity.get())
+        strength = float(self.correction_strength.get())
+        method = self.daltonization_method.get()
+
+        self.preview_future = self.preview_executor.submit(
+            self.calculate_preview_images,
+            source, cvd_type, severity, strength, method)
+
+        self.status.set("Updating preview...")
+        self.check_preview_calculation(generation, self.preview_future)
+
+
+    # Apply a completed preview calculation on the Tkinter main thread.
+    # Input: generation - int, identifier of this preview request
+    # Input: future - Future, background calculation being monitored
+    # Output: None, updates cached images or schedules another check
+    def check_preview_calculation(self, generation: int, future: Future) -> None:
+        """
+        Check for completion without blocking the Tkinter event loop.
+        """
+        if generation != self.preview_generation:
+            return
+
+        if not future.done():
+            self.root.after(50, self.check_preview_calculation, generation, future)
+            return
+
+        try:
+            self.preview_simulated = future.result()[0]
+            self.preview_corrected = future.result()[1]
+            self.preview_correct_sim = future.result()[2]
+        except Exception as error:
+            self.status.set(f"Preview calculation failed: {error}")
+            print({error})
+            return
+
+        self.status.set("Ready")
+        self.update_preview()
+    
 
     # Progress
     def update_progress(self, completed, total):
@@ -687,8 +968,44 @@ class DaltonizerGUI:
     def on_close(self):
         
         self.running = False
-        self.root.destroy()
+        self.preview_executor.shutdown(wait=False, cancel_futures=True)
 
+        if self.closing:
+            return
+
+        self.closing = True
+        self.processing_cancel.set()
+
+        if self.processing_future is not None:
+            self.processing_future.cancel()
+            self.root.after(50, self.wait_for_processing_close)
+            return
+
+        self.finish_close()
+
+    # Wait for the active worker to finish before destroying the window.
+    # Input: None
+    # Output: None, reschedules itself until the worker finishes
+    def wait_for_processing_close(self) -> None:
+        """Wait without blocking the Tkinter event loop."""
+        if self.processing_future is not None and not self.processing_future.done():
+            self.root.after(50, self.wait_for_processing_close)
+            return
+
+        self.finish_close()
+
+    
+    # Shut down executors and destroy the application window.
+    # Input: None
+    # Output: None, releases executor resources and closes the window
+    def finish_close(self) -> None:
+        """Shut down background executors and close Tkinter."""
+        self.processing_executor.shutdown(wait=False, cancel_futures=True)
+
+        if hasattr(self, "preview_executor"):
+            self.preview_executor.shutdown(wait=False, cancel_futures=True)
+
+        self.root.destroy()
 
 
 # Create the application's main Tkinter window. 

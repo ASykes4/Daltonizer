@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from daltonizer import calc_correct, daltonize_image, delinearize, get_transformation_matrices, linearize, simulate_cvd
+from daltonizer import calc_correct, error_diffusion, delinearize, get_transformation_matrices, linearize, simulate_cvd
 
 
 # Create a small RGB image array for testing.
@@ -205,7 +205,7 @@ def test_daltonize_image_output(test_image: Image.Image, blind_type: str) -> Non
     Returns:
         None.
     """
-    result = daltonize_image(test_image, blind_type, 100)
+    result = error_diffusion(test_image, blind_type, 100)
 
     assert isinstance(result, Image.Image)
     assert result.mode == "RGBA"
@@ -224,7 +224,7 @@ def test_daltonize_image_preserves_alpha(test_image: Image.Image) -> None:
     Returns:
         None.
     """
-    result = daltonize_image(test_image, "Deuteranopia", 100)
+    result = error_diffusion(test_image, "Deuteranopia", 100)
 
     original_alpha = np.asarray(test_image)[:, :, 3]
     result_alpha = np.asarray(result)[:, :, 3]
@@ -244,7 +244,7 @@ def test_daltonize_image_preserves_dimensions(test_image: Image.Image) -> None:
     Returns:
         None.
     """
-    result = daltonize_image(test_image, "Protanopia", 100)
+    result = error_diffusion(test_image, "Protanopia", 100)
 
     assert result.size == test_image.size
 
@@ -261,7 +261,7 @@ def test_daltonize_image_strength_zero(test_image: Image.Image) -> None:
     Returns:
         None.
     """
-    result = daltonize_image(test_image, "Deuteranopia", 0)
+    result = error_diffusion(test_image, "Deuteranopia", 0)
 
     original = np.asarray(test_image)
     corrected = np.asarray(result)
@@ -282,7 +282,7 @@ def test_daltonize_image_invalid_type(test_image: Image.Image) -> None:
         None.
     """
     with pytest.raises(ValueError):
-        daltonize_image(test_image, "InvalidType", 100)
+        error_diffusion(test_image, "InvalidType", 100)
 
 
 # Verify the complete daltonization pipeline for every supported CVD type.
@@ -303,7 +303,7 @@ def test_daltonization_pipeline(test_image: Image.Image, blind_type: str) -> Non
     Returns:
         None.
     """
-    result = daltonize_image(test_image, blind_type, 100)
+    result = error_diffusion(test_image, blind_type, 100)
     result_array = np.asarray(result)
 
     assert result_array.shape == (3, 2, 4)
@@ -331,7 +331,7 @@ def test_daltonization_changes_colour_data(test_image: Image.Image, blind_type: 
     Returns:
         None.
     """
-    result = daltonize_image(test_image, blind_type, 100)
+    result = error_diffusion(test_image, blind_type, 100)
 
     original_rgb = np.asarray(test_image)[:, :, :3]
     result_rgb = np.asarray(result)[:, :, :3]
@@ -361,7 +361,7 @@ def test_image_file_integration(test_image: Image.Image, tmp_path: Path) -> None
 
     # Load and process the input image.
     with Image.open(input_path) as source:
-        corrected = daltonize_image(source, "Deuteranopia", 100)
+        corrected = error_diffusion(source, "Deuteranopia", 100)
 
     # Save and reopen the corrected image.
     corrected.save(output_path)
