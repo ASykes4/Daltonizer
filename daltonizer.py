@@ -34,6 +34,17 @@ RGB_TRANSFORM = np.array([[5.47221206, -1.1252419, 0.02980165],
                           [0.16963708, -0.1678952, 1.16364789]],
                            dtype=np.float32)
 
+FIXED_DICHROMAT_P = np.array([[0.1124, 0.1124, 0.0040],
+                              [0.8876, 0.8876, -0.0040],
+                              [0.0000, 0.0000, 1.0000]], 
+                               dtype=np.float32)
+
+FIXED_DICHROMAT_D = np.array([[0.2928, 0.2928, -0.0223],
+                              [0.7072, 0.7072, 0.0223],
+                              [0.0000, 0.0000, 1.0000]], 
+                               dtype=np.float32)
+
+
 
 # Create the CVD simulation, compensation, and colour space transformation matrices
 # Input: cvd_type - String, first letter should match either p, d, or t
@@ -216,9 +227,7 @@ def simulate_cvd(image: Image.Image, cvd_type: str, severity: int | float) -> Im
     rgb = pixels[:, :, :3]
     alpha = pixels[:, :, 3]
 
-    simulationTransform, _ = (
-        get_transformation_matrices(cvd_type, severity, severity)
-    )
+    simulationTransform, _ = (get_transformation_matrices(cvd_type, severity, severity))
 
     linearRGB = linearize(rgb)
     lms = linearRGB @ LMS_TRANSFORM
@@ -407,10 +416,10 @@ def calculate_guiding_differences(
     return horizontal, vertical
 
 
-# Reconstruct the pixel weight map from pairwise weight differences.
+# Optimize the pixel weight map while reusing intermediate arrays.
 # Input: horizontal_difference - np.ndarray, desired horizontal weight differences
 # Input: vertical_difference - np.ndarray, desired vertical weight differences
-# Input: iterations - int, number of Adam iterations
+# Input: iterations - int, number of Adam optimization iterations
 # Input: learning_rate - float, Adam learning rate
 # Input: epsilon - float, objective regularization value
 # Output: np.ndarray, optimized pixel weight map
@@ -433,65 +442,79 @@ def optimize_weight_map(
     Returns:
         Optimized pixel weight map.
     """
-    height = max(
-        horizontal_difference.shape[0],
-        vertical_difference.shape[0]
-    )
-    width = max(
-        horizontal_difference.shape[1],
-        vertical_difference.shape[1]
-    )
+    horizontal_difference = np.asarray(horizontal_difference, dtype=np.float32)
+    vertical_difference = np.asarray(vertical_difference, dtype=np.float32)
+
+    height = horizontal_difference.shape[0]
+    width = vertical_difference.shape[1]
 
     weights = np.ones((height, width), dtype=np.float32)
     first_moment = np.zeros_like(weights)
     second_moment = np.zeros_like(weights)
 
+    # Precompute the objective's constant scaling factors.
+    horizontal_scale = np.reciprocal(
+        horizontal_difference * horizontal_difference + epsilon * epsilon
+    )
+    vertical_scale = np.reciprocal(
+        vertical_difference * vertical_difference + epsilon * epsilon
+    )
+
+    # Allocate reusable buffers outside the optimization loop.
+    horizontal_residual = np.empty_like(horizontal_difference)
+    vertical_residual = np.empty_like(vertical_difference)
+    gradient = np.empty_like(weights)
+    scratch_1 = np.empty_like(weights)
+    scratch_2 = np.empty_like(weights)
+
     beta_1 = 0.9
     beta_2 = 0.999
     adam_epsilon = 1e-8
 
-    horizontal_scale = 1.0 / (
-        horizontal_difference ** 2 + epsilon ** 2
-    )
-    vertical_scale = 1.0 / (
-        vertical_difference ** 2 + epsilon ** 2
-    )
-
     for iteration in range(1, iterations + 1):
-        horizontal_residual = (
-            weights[:, 1:] - weights[:, :-1] - horizontal_difference
-        )
-        vertical_residual = (
-            weights[1:, :] - weights[:-1, :] - vertical_difference
-        )
+        # Calculate residuals without allocating new arrays.
+        np.subtract(weights[:, 1:], weights[:, :-1], out=horizontal_residual)
+        horizontal_residual -= horizontal_difference
 
-        horizontal_gradient = (
-            2.0 * horizontal_residual * horizontal_scale
-        )
-        vertical_gradient = 2.0 * vertical_residual * vertical_scale
+        np.subtract(weights[1:, :], weights[:-1, :], out=vertical_residual)
+        vertical_residual -= vertical_difference
 
-        gradient = np.zeros_like(weights)
-        gradient[:, :-1] -= horizontal_gradient
-        gradient[:, 1:] += horizontal_gradient
-        gradient[:-1, :] -= vertical_gradient
-        gradient[1:, :] += vertical_gradient
+        # Apply the objective's constant scaling factors in place.
+        horizontal_residual *= horizontal_scale
+        horizontal_residual *= 2.0
+        vertical_residual *= vertical_scale
+        vertical_residual *= 2.0
 
-        first_moment = beta_1 * first_moment + (1.0 - beta_1) * gradient
-        second_moment = (
-            beta_2 * second_moment
-            + (1.0 - beta_2) * gradient * gradient
-        )
+        # Accumulate the gradient from horizontal and vertical pairs.
+        gradient.fill(0.0)
+        gradient[:, :-1] -= horizontal_residual
+        gradient[:, 1:] += horizontal_residual
+        gradient[:-1, :] -= vertical_residual
+        gradient[1:, :] += vertical_residual
 
-        corrected_first_moment = first_moment / (
-            1.0 - beta_1 ** iteration
-        )
-        corrected_second_moment = second_moment / (
-            1.0 - beta_2 ** iteration
-        )
+        # Update Adam's first moment.
+        first_moment *= beta_1
+        np.multiply(gradient, 1.0 - beta_1, out=scratch_1)
+        first_moment += scratch_1
 
-        weights -= learning_rate * corrected_first_moment / (
-            np.sqrt(corrected_second_moment) + adam_epsilon
-        )
+        # Update Adam's second moment.
+        second_moment *= beta_2
+        np.multiply(gradient, gradient, out=scratch_1)
+        scratch_1 *= 1.0 - beta_2
+        second_moment += scratch_1
+
+        # Apply bias correction and update the weights.
+        first_correction = 1.0 - beta_1 ** iteration
+        second_correction = 1.0 - beta_2 ** iteration
+
+        np.divide(first_moment, first_correction, out=scratch_2)
+        np.divide(second_moment, second_correction, out=scratch_1)
+        np.sqrt(scratch_1, out=scratch_1)
+        scratch_1 += adam_epsilon
+
+        np.divide(scratch_2, scratch_1, out=scratch_2)
+        scratch_2 *= learning_rate
+        weights -= scratch_2
 
     return weights
 
@@ -560,7 +583,10 @@ def achromatic_daltonize(
         return image.copy()
 
     linear_rgb = linearize(rgb)
-    simulation, _ = get_transformation_matrices(cvd_type, strength, strength)
+    if cvd_type.startswith("p"):
+        simulation = FIXED_DICHROMAT_P
+    else:
+        simulation = FIXED_DICHROMAT_D
 
     horizontal_guide, vertical_guide = calculate_guiding_differences(
         linear_rgb

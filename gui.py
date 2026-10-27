@@ -250,25 +250,26 @@ class DaltonizerGUI:
         self.preview_resize_job = self.root.after_idle(self.update_preview)
 
 
-    # Resize an image to fit within the preview dimensions without distortion.
+    # Resize an image to fit within the specified dimensions without distortion.
     # Input: image - Image.Image, PIL image to resize
     # Input: maximum_size - tuple[int, int], maximum preview width and height
+    # Input: prevent_enlargement - bool, whether to avoid enlarging small images
     # Output: Image.Image, resized copy that fits within maximum_size
-    def prepare_preview_image(self, 
-                              image: Image.Image, 
-                              maximum_size: tuple[int, int] = (350, 260)) -> Image.Image:
-        """Prepare an image for display in a preview widget.
+    def prepare_preview_image(self, image: Image.Image, 
+        maximum_size: tuple[int, int] = (350, 260),prevent_enlargement: bool = False
+    ) -> Image.Image:
+        """Prepare an image for display or reduced-resolution processing.
 
         Args:
             image: PIL image to resize.
-            maximum_size: Maximum width and height of the preview.
+            maximum_size: Maximum permitted width and height.
+            prevent_enlargement: Whether to avoid enlarging small images.
 
         Returns:
-            A resized copy of the image that preserves its aspect ratio.
+            A resized copy preserving the image's aspect ratio.
         """
         preview = image.copy()
-
-        width, height = image.size
+        width, height = preview.size
         maximum_width, maximum_height = maximum_size
 
         if width <= 0 or height <= 0:
@@ -279,15 +280,16 @@ class DaltonizerGUI:
 
         scale = min(maximum_width / width, maximum_height / height)
 
+        if prevent_enlargement:
+            scale = min(scale, 1.0)
+
         new_size = (
             max(1, round(width * scale)),
             max(1, round(height * scale))
         )
 
-        if scale >= 1:
-            return ImageOps.contain(preview, new_size, Image.Resampling.NEAREST)
-        else:
-            return ImageOps.contain(preview, maximum_size, Image.Resampling.LANCZOS)
+        resampling = Image.Resampling.LANCZOS if scale < 1 else Image.Resampling.NEAREST
+        return ImageOps.contain(preview, new_size, resampling)
 
 
     # Load an image into the preview and generate its initial transformations.
@@ -894,7 +896,9 @@ class DaltonizerGUI:
         if self.preview_future is not None:
             self.preview_future.cancel()
 
-        source = self.preview_source.copy()
+        source = self.prepare_preview_image(self.preview_source.copy(),
+            (400, 400), prevent_enlargement=True
+        )
         cvd_type = self.cvd_type.get()
         severity = float(self.cvd_severity.get())
         strength = float(self.correction_strength.get())
