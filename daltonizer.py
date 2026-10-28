@@ -54,6 +54,14 @@ FIXED_DICHROMAT_D = np.array([[0.2928, 0.2928, -0.0223],
 def get_transformation_matrices(cvd_type, cvd_severity, corr_strength): 
     """ 
     Construct the CVD simulation and compensation matrices.  
+
+    Args:
+            cvd_type: String, first letter should match either p, d, or t
+            cvd_severity: int, % indicating how much cvd simulation to apply
+            corr_strength: int, % indicating how much colour correction to apply
+    
+        Returns:
+            tuple containing 2 3x3 ndarrays in the order of cvd simulation, compensator transform
     """ 
     strength = float(corr_strength) 
     severity = float(cvd_severity)
@@ -113,7 +121,8 @@ def get_transformation_matrices(cvd_type, cvd_severity, corr_strength):
 # Input: strength - int, correction strength from 0 - 100
 # Output: PIL Image object
 def error_diffusion(image: Image.Image, cvd_type: str, severity: int | float, strength: int | float): 
-    """Correct an image for a specified colour-vision deficiency.
+    """
+    Correct an image for a specified colour-vision deficiency.
 
     Args:
         image: Source image to transform.
@@ -163,7 +172,8 @@ def error_diffusion(image: Image.Image, cvd_type: str, severity: int | float, st
 # Input: strength - int, correction strength from 0 - 100
 # Output: PIL Image object
 def naive_error_boost(image: Image.Image, cvd_type: str, severity: int | float, strength: int | float): 
-    """Correct an image for a specified colour-vision deficiency.
+    """
+    Correct an image for a specified colour-vision deficiency.
 
     Args:
         image: Source image to transform.
@@ -210,7 +220,8 @@ def naive_error_boost(image: Image.Image, cvd_type: str, severity: int | float, 
 # Input: severity - int | float, deficiency severity, from 0 - 100
 # Output: Image.Image, simulated image in RGBA format
 def simulate_cvd(image: Image.Image, cvd_type: str, severity: int | float) -> Image.Image:
-    """Simulate a selected colour-vision deficiency.
+    """
+    Simulate a selected colour-vision deficiency.
 
     Args:
         image: PIL image to transform.
@@ -242,13 +253,18 @@ def simulate_cvd(image: Image.Image, cvd_type: str, severity: int | float) -> Im
     return Image.fromarray(output, mode="RGBA")
 
 
-# Convert an sRGB image from uint8 [0, 255] to linear RGB [0, 1]
+# Convert an sRGB image from uint8 [0, 255] to linear RGB [0, 1] with gamma correction
 # Input: image - numpy array
 # Output: numpy array of same shape as input, with values linearized between 0 - 1
 def linearize(image): 
     """ 
-    Convert an sRGB image from uint8 [0, 255] to linear RGB [0, 1]. 
-    Works on an entire NumPy image array at once. 
+    Convert an sRGB image from uint8 [0, 255] to linear RGB [0, 1], with gamma correction 
+
+    Args:
+        image: PIL image/numpy ndarray to transform.
+    
+    Returns:
+        numpy array of same shape as input, with values linearized between 0 - 1
     """ 
 
     value = image.astype(np.float32) / 255.0 
@@ -261,8 +277,14 @@ def linearize(image):
 # Output: numpy array of same shape as input, with values delinearized to between 0 - 255
 def delinearize(image):
     """ 
-    Convert linear RGB [0, 1] to sRGB uint8 [0, 255]. 
-    Values outside the valid RGB range are clipped after conversion. 
+    Convert linear RGB [0, 1] to sRGB uint8 [0, 255], with gamma correction
+    Values outside the valid RGB range are clipped before and after conversion. 
+
+    Args:
+        image: numpy ndarray to transform.
+    
+    Returns:
+        numpy array of same shape as input, with values delinearized between 0 - 255
     """ 
 
     value = np.clip(image, 0.0, 1.0) 
@@ -280,6 +302,14 @@ def delinearize(image):
 def calc_correct(number, strength):
     """ 
     Interpolate a value from 0 at 0% strength to `number` at 100%. 
+    Single number wrapper around numpy.interp()
+
+    Args:
+        number: an arbitrary number that can cast to float, acts as '100%'
+        strength: a percentage that can cast to float, acts as % of number
+    
+    Returns:
+        float that is strength% of number
     """
     return np.interp(strength, [0, 100], [0, number])
 
@@ -287,15 +317,24 @@ def calc_correct(number, strength):
 # Normalize array values to the range [0, 1].
 # Input: array - np.ndarray, array of numeric values to normalize
 # Output: np.ndarray, normalized array with values between 0 and 1
-def normalize_array(array: np.ndarray) -> np.ndarray:
-    """Scale array values to the range [0, 1]."""
-    min_value = np.min(array)
-    max_value = np.max(array)
+# def normalize_array(array: np.ndarray) -> np.ndarray:
+#     """
+#     Scale array values to the range [0, 1].
 
-    if max_value == min_value:
-        return np.zeros_like(array, dtype=np.float32)
+#     Args:
+#         array: np.ndarray, array of numeric values to normalize
+    
+#     Returns:
+#         np.ndarray, normalized array with values between 0 and 1
+    
+#     """
+#     min_value = np.min(array)
+#     max_value = np.max(array)
 
-    return (array - min_value) / (max_value - min_value)
+#     if max_value == min_value:
+#         return np.zeros_like(array, dtype=np.float32)
+
+#     return (array - min_value) / (max_value - min_value)
 
 
 
@@ -313,7 +352,8 @@ def calculate_achromatic_differences(
     horizontal_guide: np.ndarray,
     vertical_guide: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Calculate desired weight differences in both image directions.
+    """
+    Calculate desired weight differences in both image directions.
 
     Args:
         image: Linear RGB image data.
@@ -354,7 +394,8 @@ def calculate_weight_differences(
     average_weight: float,
     guide: np.ndarray
 ) -> np.ndarray:
-    """Calculate desired weight differences for neighboring pixels.
+    """
+    Calculate desired weight differences for neighboring pixels.
 
     Args:
         image: Linear RGB image data.
@@ -399,7 +440,8 @@ def calculate_weight_differences(
 def calculate_guiding_differences(
     image: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Calculate horizontal and vertical guiding differences.
+    """
+    Calculate horizontal and vertical guiding differences.
 
     Args:
         image: Linear RGB image data.
@@ -430,7 +472,8 @@ def optimize_weight_map(
     learning_rate: float = 0.0001,
     epsilon: float = 0.015
 ) -> np.ndarray:
-    """Optimize the pixel weight map using the Eq. 15 objective.
+    """
+    Optimize the pixel weight map using the Eq. 15 objective.
 
     Args:
         horizontal_difference: Desired horizontal weight differences.
@@ -523,7 +566,8 @@ def optimize_weight_map(
 # Input: image - np.ndarray, linear RGB image data
 # Output: np.ndarray, tone-mapped RGB image data
 def achromatic_tone_map(image: np.ndarray) -> np.ndarray:
-    """Tone-map the weighted image using its 98th percentile.
+    """
+    Tone-map the weighted image using its 98th percentile.
 
     Args:
         image: Linear RGB image data.
@@ -553,7 +597,8 @@ def achromatic_daltonize(
     strength: int = 100,
     iterations: int = 1000
 ) -> Image.Image:
-    """Apply achromatic contrast-preserving daltonization.
+    """
+    Apply achromatic contrast-preserving daltonization.
 
     Args:
         image: Source image to correct.

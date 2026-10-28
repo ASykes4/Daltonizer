@@ -82,7 +82,7 @@ class DaltonizerGUI:
         )
         self.description.grid(row=1, column=0, pady=5)
 
-        # Input
+        # Input File
         input_frame = ttk.LabelFrame(main, text="Input Image(s)", padding=10)
         input_frame.grid(row=2, column=0, sticky="ew", pady=5)
         input_entry = ttk.Entry(input_frame, textvariable=self.input_path)
@@ -95,7 +95,7 @@ class DaltonizerGUI:
 
         input_frame.columnconfigure(0, weight=2)
 
-        # Output
+        # Output File
         output_frame = ttk.LabelFrame(main, text="Output Folder", padding=10)
         output_frame.grid(row=3, column=0, sticky="ew", pady=5)
         output_entry = ttk.Entry(output_frame, textvariable=self.output_path)
@@ -182,7 +182,6 @@ class DaltonizerGUI:
         # Preview Images
         self.create_preview_widgets(main)
 
-        # main.rowconfigure(0, weight=1)
         main.rowconfigure(1, weight=1)
         main.rowconfigure(8, weight=1)
         main.columnconfigure(0, weight=1)
@@ -192,7 +191,8 @@ class DaltonizerGUI:
     # Input: main - ttk.Frame, parent frame for the preview
     # Output: None, creates the original, simulated, and corrected preview widgets
     def create_preview_widgets(self, main: ttk.Frame) -> None:
-        """Create the three-image preview area.
+        """
+        Create the three-image preview area.
 
         Args:
             main: Parent frame containing the preview.
@@ -258,7 +258,8 @@ class DaltonizerGUI:
     def prepare_preview_image(self, image: Image.Image, 
         maximum_size: tuple[int, int] = (350, 260),prevent_enlargement: bool = False
     ) -> Image.Image:
-        """Prepare an image for display or reduced-resolution processing.
+        """
+        Prepare an image for display or reduced-resolution processing.
 
         Args:
             image: PIL image to resize.
@@ -296,7 +297,8 @@ class DaltonizerGUI:
     # Input: image_path - str, path to the image to preview
     # Output: None, loads the source image and updates all three previews
     def load_preview(self, image_path: str) -> None:
-        """Load an image and display its three preview versions.
+        """
+        Load an image and display its three preview versions.
 
         Args:
             image_path: Path to the image that should be previewed.
@@ -329,10 +331,10 @@ class DaltonizerGUI:
 
 
     # Update the preview images affected by a settings change.
-    # Input: update_type - str, preview component to regenerate
     # Output: None, updates the requested preview image
     def update_preview(self) -> None:
-        """Update the preview images affected by a settings change.
+        """
+        Update the preview images affected by a settings change.
 
         Returns:
             None.
@@ -344,18 +346,22 @@ class DaltonizerGUI:
 
         new_dimensions = ((self.preview_frame.winfo_width()//4)-4, self.preview_frame.winfo_height()-60)
 
+        # Re-simulated Corrected Image
         correct_sim_preview = self.prepare_preview_image(self.preview_correct_sim, new_dimensions)
         self.preview_photo_correct_sim = ImageTk.PhotoImage(correct_sim_preview)
         self.preview_correct_sim_label.config(image=self.preview_photo_correct_sim, text="")
 
+        # CVD Simulated Image
         simulated_preview = self.prepare_preview_image(self.preview_simulated, new_dimensions)
         self.preview_photo_simulated = ImageTk.PhotoImage(simulated_preview)
         self.preview_simulated_label.config(image=self.preview_photo_simulated, text="")
 
+        # Colour Corrected Image
         corrected_preview = self.prepare_preview_image(self.preview_corrected, new_dimensions)
         self.preview_photo_corrected = ImageTk.PhotoImage(corrected_preview)
         self.preview_corrected_label.config(image=self.preview_photo_corrected, text="")
 
+        # Original Image
         original_preview = self.prepare_preview_image(self.preview_source, new_dimensions)
         self.preview_photo_original = ImageTk.PhotoImage(original_preview)
         self.preview_original_label.config(image=self.preview_photo_original, text="")
@@ -376,7 +382,8 @@ class DaltonizerGUI:
     # Input: None, uses the four preview labels
     # Output: None, removes the currently displayed preview images
     def clear_preview(self) -> None:
-        """Clear all preview images.
+        """
+        Clear all preview images.
 
         Returns:
             None.
@@ -396,7 +403,15 @@ class DaltonizerGUI:
             
 
     # File selection
+    # Input: None, obtains the file through the Tkinter directory dialog
+    # Output: None, updates the input/output paths and preview
     def select_file(self):
+        """
+        Opens file dialogue and handles file selection
+
+        Returns:
+            None
+        """
         path = filedialog.askopenfilename(
             title="Select image",
             filetypes=[
@@ -431,7 +446,8 @@ class DaltonizerGUI:
     # Input: None, obtains the folder through the Tkinter directory dialog
     # Output: None, updates the input/output paths and preview
     def select_folder(self) -> None:
-        """Select an input folder and preview its first supported image.
+        """
+        Select an input folder and preview its first supported image.
 
         Returns:
             None.
@@ -453,7 +469,16 @@ class DaltonizerGUI:
             self.clear_preview()
 
 
+    # Select an output folder.
+    # Input: None, obtains the folder through the Tkinter directory dialog
+    # Output: None, updates the output path
     def select_output_folder(self):
+        """
+        Select an output folder
+
+        Returns:
+            None.
+        """
         path = filedialog.askdirectory(title="Select output folder")
 
         if path:
@@ -558,8 +583,19 @@ class DaltonizerGUI:
     #     self.update_preview()
 
 
-    # Find images
+    # Find images from a given file path
+    # Input: path - path to file or folder of images
+    # Output: list of strings; each index is a single file path
     def get_images(self, path: str | None = None) -> list[str]:
+        """
+        Find image paths from a given file path.
+        
+        Args:
+            path: Path to file or folder of images
+
+        Returns:
+            list of strings; each index is a single file path
+        """
 
         extensions = {
             ".png",
@@ -574,25 +610,18 @@ class DaltonizerGUI:
         images = []
 
         if path is None:
-
             path = self.input_path.get()
 
         if os.path.isfile(path):
-
             if os.path.splitext(path)[1].lower() in extensions:
-
                 images.append(path)
 
         elif os.path.isdir(path):
-
             for root, _, files in os.walk(path):
-
                 for filename in files:
-
                     extension = os.path.splitext(filename)[1].lower()
 
                     if extension in extensions:
-
                         images.append(os.path.join(root, filename))
 
         return images
@@ -601,7 +630,8 @@ class DaltonizerGUI:
     # Input: image - Image.Image, source image to correct
     # Output: Image.Image, corrected image
     def correct_image(self, image: Image.Image) -> Image.Image:
-        """Apply the selected daltonization algorithm.
+        """
+        Apply the selected daltonization algorithm from daltonization_method.
 
         Args:
             image: Source image to correct.
@@ -621,7 +651,7 @@ class DaltonizerGUI:
 
 
     # Regenerate the corrected previews after changing the algorithm.
-    # Input: None
+    # Input: Tkinter combobox selection event
     # Output: None, updates the corrected preview images
     def on_daltonization_method_changed(self, event: object = None) -> None:
         """
@@ -673,8 +703,18 @@ class DaltonizerGUI:
         self.start_preview_calculation()
 
 
-    # Start processing
+    # Start processing all of the file paths with the selected CVD simulation strength,
+    # correction strength, and algorithm through a Threadpool to prevent UI blocking
+    # Input: None, obtains all variables internally
+    # Output: None, sets up the worker thread, then polls the results
     def start_processing(self):
+        """
+        Start processing all of the file paths with the selected CVD simulation strength,
+        correction strength, and algorithm through a Threadpool to prevent UI blocking.
+
+        Returns:
+            None
+        """
 
         input_path = self.input_path.get().strip()
         output_path = self.output_path.get().strip()
@@ -732,9 +772,25 @@ class DaltonizerGUI:
         self.root.after(50, self.poll_processing_progress)
 
 
-    # Process images
+    # Process images and update progress.
+    # Input: images - list[str], image file paths to process.
+    # Input: input_path - str, selected input file or folder path.
+    # Input: output_folder - str, destination directory for corrected images.
+    # Output: None - saves corrected images and schedules GUI progress updates.
     def process_images(self, images, input_path, output_folder):
+        """
+        Process images, preserve folder structure, and report progress.
+        Schedules progress updates on the Tkinter main
+        thread and reports any processing errors through the GUI.
 
+        Args:
+            images: Paths of the image files to process.
+            input_path: Path to the selected input file or folder.
+            output_folder: Directory where corrected images will be saved.
+
+        Returns:
+            None.
+        """
         total = len(images)
         input_is_folder = os.path.isdir(input_path)
 
@@ -780,7 +836,15 @@ class DaltonizerGUI:
         progress_queue: Queue[tuple[str, int, str]], cancel_event: threading.Event
     ) -> int:
         """
-            Process image files without accessing Tkinter widgets.
+        Process image files without accessing Tkinter widgets.
+
+        Args:
+            jobs: list[tuple[Path, Path]], input and output paths
+            progress_queue: Queue[tuple[str, int, str]], progress message destination
+            cancel_event: Thread event, signals that processing should stop
+        
+        Returns:
+            Integer, representing number of successfully processed images
         """
         total = len(jobs)
         completed = 0
@@ -817,6 +881,9 @@ class DaltonizerGUI:
     def poll_processing_progress(self) -> None:
         """
         Update processing status without blocking Tkinter.
+
+        Returns:
+            None, updates UI and schedules polling if needed
         """
         while True:
             try:
@@ -859,7 +926,17 @@ class DaltonizerGUI:
     # Output: tuple[Image.Image, Image.Image, Image.Image], derived preview images
     def calculate_preview_images(*args) -> tuple[Image.Image, Image.Image, Image.Image]:
         """
-            Calculate the simulated, corrected, and corrected-simulated images.
+        Calculate the simulated, corrected, and corrected-simulated images.
+
+        Args:
+            source: Image.Image, original image to process
+            cvd_type: str, selected CVD type
+            severity: float, simulation severity percentage
+            strength: float, correction strength percentage
+            method: str, selected daltonization method
+
+        Returns:
+            tuple[Image.Image, Image.Image, Image.Image], derived preview images
         """
         source = args[1]
         cvd_type = args[2]
@@ -885,7 +962,10 @@ class DaltonizerGUI:
     # Output: None, submits work and schedules result polling
     def start_preview_calculation(self) -> None:
         """
-            Calculate previews in the background while keeping Tkinter responsive.
+        Calculate previews in the background while keeping Tkinter responsive.
+
+        Returns:
+            None, submits work and schedules result polling
         """
         if self.preview_source is None:
             return
@@ -919,6 +999,13 @@ class DaltonizerGUI:
     def check_preview_calculation(self, generation: int, future: Future) -> None:
         """
         Check for completion without blocking the Tkinter event loop.
+
+        Args:
+            generation: int, identifier of this preview request
+            future: Future, background calculation being monitored
+
+        Returns:
+            None, updates cached images or schedules another check
         """
         if generation != self.preview_generation:
             return
@@ -940,8 +1027,21 @@ class DaltonizerGUI:
         self.update_preview()
     
 
-    # Progress
+    # Update progress bar
+    # Input: completed - int, number of completed tasks
+    # Input: total - int, total tasks to be done
+    # Output: None, updates UI
     def update_progress(self, completed, total):
+        """
+        Update progress bar
+
+        Args:
+            completed: int, number of completed tasks
+            total: int, total tasks to be done
+
+        Returns:
+            None, updates UI
+        """
 
         percentage = (completed / total) * 100
         self.progress_value.set(percentage)
@@ -949,9 +1049,19 @@ class DaltonizerGUI:
         self.status.set(f"Processing {completed} / {total}...")
 
 
-    # Finished
+    # Finish processing messages
+    # Input: total - int, total tasks to be done
+    # Output: None, updates UI
     def processing_finished(self, total):
+        """
+        Finish processing messages
 
+        Args:
+            total: int, total tasks to be done
+
+        Returns:
+            None, updates UI
+        """
         self.progress_value.set(100)
         self.status.set(f"Finished — {total} image(s) processed.")
         self.process_button.config(state="normal")
@@ -960,8 +1070,19 @@ class DaltonizerGUI:
         messagebox.showinfo("Complete", f"{total} image(s) were successfully processed.")
 
 
-    # Failed
+    # Failed processing messages
+    # Input: error - str, error message
+    # Output: None, updates UI
     def processing_failed(self, error):
+        """
+        Failed processing messages
+
+        Args:
+            error: str, error message
+
+        Returns:
+            None, updates UI
+        """
 
         self.process_button.config(state="normal")
         self.status.set("Processing failed.")
@@ -969,8 +1090,16 @@ class DaltonizerGUI:
         self.running = False
         messagebox.showerror("Processing error", error)
 
+    # Wait for processing to finish and cleanup threads before closing
+    # Input: None
+    # Output: None
     def on_close(self):
-        
+        """
+        Wait for processing to finish and cleanup threads before closing
+
+        Returns:
+            None
+        """
         self.running = False
         self.preview_executor.shutdown(wait=False, cancel_futures=True)
 
@@ -991,7 +1120,12 @@ class DaltonizerGUI:
     # Input: None
     # Output: None, reschedules itself until the worker finishes
     def wait_for_processing_close(self) -> None:
-        """Wait without blocking the Tkinter event loop."""
+        """
+        Wait for the active worker to finish before destroying the window.
+
+        Returns:
+            None, reschedules itself until the worker finishes
+        """
         if self.processing_future is not None and not self.processing_future.done():
             self.root.after(50, self.wait_for_processing_close)
             return
@@ -1003,7 +1137,12 @@ class DaltonizerGUI:
     # Input: None
     # Output: None, releases executor resources and closes the window
     def finish_close(self) -> None:
-        """Shut down background executors and close Tkinter."""
+        """
+        Shut down background executors and close Tkinter.
+
+        Returns:
+            None, releases executor resources and closes the window
+        """
         self.processing_executor.shutdown(wait=False, cancel_futures=True)
 
         if hasattr(self, "preview_executor"):
@@ -1040,7 +1179,11 @@ def create_window(test_mode: bool = False) -> tk.Tk:
 # Input: test_mode - bool, whether deterministic test geometry should be used 
 # Output: None, runs the Tkinter application until the window closes 
 def main(test_mode: bool = False) -> None: 
-    """Launch the Daltonizer application. 
+    """
+    Launch the Daltonizer application. 
+
+    Args:
+        test_mode: bool, whether deterministic test geometry should be used
     
     Returns: 
         None. 
