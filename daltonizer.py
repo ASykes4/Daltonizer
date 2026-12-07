@@ -20,6 +20,8 @@ for, as well as the file path to the folder of images it needs to work on and th
 import numpy as np
 import sys
 from PIL import Image
+from collections.abc import Callable
+from scipy.signal import correlate2d
 
 
 # RGB -> LMS transformation. 
@@ -661,6 +663,334 @@ def achromatic_daltonize(
     corrected = Image.fromarray(corrected_rgba, "RGBA")
 
     return Image.blend(image, corrected, strength / 100.0)
+
+
+# Return an orthonormal basis for the lost colour information.
+# Input: image - np.ndarray, original RGB image with values in [0, 1].
+# Input: simulated - np.ndarray, simulated RGB image with values in [0, 1].
+# Output: tuple[np.ndarray, np.ndarray, np.ndarray], lightness, difference, and chroma directions.
+def calculate_anisotropic_directions(
+    image: np.ndarray,
+    simulated: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Calculate the colour directions used for anisotropic daltonization."""
+    lightness = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    lightness /= np.linalg.norm(lightness)
+
+    differences = (image - simulated).reshape(-1, 3)
+    covariance = differences.T @ differences
+    _, eigenvectors = np.linalg.eigh(covariance)
+
+    difference = eigenvectors[:, -1]
+    difference -= np.dot(difference, lightness) * lightness
+    difference_norm = np.linalg.norm(difference)
+
+    if difference_norm < 1e-8:
+        difference = np.cross(lightness, [1.0, 0.0, 0.0])
+        difference_norm = np.linalg.norm(difference)
+
+        if difference_norm < 1e-8:
+            difference = np.cross(lightness, [0.0, 1.0, 0.0])
+            difference_norm = np.linalg.norm(difference)
+
+    difference /= difference_norm
+
+    chroma = np.cross(difference, lightness)
+    chroma /= np.linalg.norm(chroma)
+
+    return lightness, difference, chroma
+
+
+# Return finite-difference filters for calculating spatial gradients.
+# Input: None.
+# Output: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], forward and backward x/y filters.
+def get_anisotropic_difference_filters() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Create forward and backward finite-difference filters."""
+    forward_x = np.array([
+        [0, 0, 0],
+        [0, -1, 1],
+        [0, 0, 0]
+    ], dtype=np.float32)
+
+    forward_y = np.array([
+        [0, 1, 0],
+        [0, -1, 0],
+        [0, 0, 0]
+    ], dtype=np.float32)
+
+    backward_x = np.array([
+        [0, 0, 0],
+        [-1, 1, 0],
+        [0, 0, 0]
+    ], dtype=np.float32)
+
+    backward_y = np.array([
+        [0, 0, 0],
+        [0, 1, 0],
+        [0, -1, 0]
+    ], dtype=np.float32)
+
+    return forward_x, forward_y, backward_x, backward_y
+
+
+# Calculate the anisotropic diffusion tensor from image structure.
+# Input: image - np.ndarray, RGB image with values in [0, 1].
+# Input: filter_x - np.ndarray, horizontal gradient filter.
+# Input: filter_y - np.ndarray, vertical gradient filter.
+# Input: kappa - float, parameter controlling diffusion across image gradients.
+# Output: tuple[np.ndarray, np.ndarray, np.ndarray], horizontal, vertical, and cross diffusion components.
+def calculate_anisotropic_diffusion_tensor(
+    image: np.ndarray,
+    filter_x: np.ndarray,
+    filter_y: np.ndarray,
+    kappa: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Calculate a spatially varying anisotropic diffusion tensor."""
+    gradient_x = np.stack([
+        correlate2d(image[..., channel], filter_x, mode="same", boundary="symm")
+        for channel in range(3)
+    ], axis=-1)
+
+    gradient_y = np.stack([
+        correlate2d(image[..., channel], filter_y, mode="same", boundary="symm")
+        for channel in range(3)
+    ], axis=-1)
+
+    structure_11 = np.sum(gradient_x**2, axis=-1)
+    structure_12 = np.sum(gradient_x * gradient_y, axis=-1)
+    structure_22 = np.sum(gradient_y**2, axis=-1)
+
+    discriminant = np.sqrt(
+        (structure_11 - structure_22)**2 + 4 * structure_12**2
+    )
+
+    eigenvalue_1 = 0.5 * (structure_11 + structure_22 + discriminant)
+    eigenvalue_2 = 0.5 * (structure_11 + structure_22 - discriminant)
+
+    angle = 0.5 * np.arctan2(
+        2 * structure_12,
+        structure_11 - structure_22
+    )
+
+    vector_1_x = np.cos(angle)
+    vector_1_y = np.sin(angle)
+    vector_2_x = -vector_1_y
+    vector_2_y = vector_1_x
+
+    diffusion_1 = 1 / (1 + kappa * eigenvalue_1**2)
+    diffusion_2 = 1 / (1 + kappa * eigenvalue_2**2)
+
+    diffusion_11 = (
+        diffusion_1 * vector_1_x**2
+        + diffusion_2 * vector_2_x**2
+    )
+
+    diffusion_22 = (
+        diffusion_1 * vector_1_y**2
+        + diffusion_2 * vector_2_y**2
+    )
+
+    diffusion_12 = (
+        diffusion_1 * vector_1_x * vector_1_y
+        + diffusion_2 * vector_2_x * vector_2_y
+    )
+
+    return diffusion_11, diffusion_22, diffusion_12
+
+
+# Calculate the gradient field for the corrected image.
+# Input: image - np.ndarray, original RGB image with values in [0, 1].
+# Input: difference - np.ndarray, direction of lost colour information.
+# Input: chroma - np.ndarray, direction of increased chromatic visibility.
+# Input: filter_x - np.ndarray, horizontal gradient filter.
+# Input: filter_y - np.ndarray, vertical gradient filter.
+# Output: tuple[np.ndarray, np.ndarray], modified horizontal and vertical gradients.
+def calculate_anisotropic_gradient(
+    image: np.ndarray,
+    difference: np.ndarray,
+    chroma: np.ndarray,
+    filter_x: np.ndarray,
+    filter_y: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Modify image gradients to emphasize lost colour information."""
+    gradient_x = np.stack([
+        correlate2d(image[..., channel], filter_x, mode="same", boundary="symm")
+        for channel in range(3)
+    ], axis=-1)
+
+    gradient_y = np.stack([
+        correlate2d(image[..., channel], filter_y, mode="same", boundary="symm")
+        for channel in range(3)
+    ], axis=-1)
+
+    projection_x = np.sum(gradient_x * difference, axis=-1, keepdims=True)
+    projection_y = np.sum(gradient_y * difference, axis=-1, keepdims=True)
+
+    modified_x = gradient_x + projection_x * chroma
+    modified_y = gradient_y + projection_y * chroma
+
+    return modified_x, modified_y
+
+# Adapt the existing simulator to the NumPy callback interface.
+# Input: rgb_array - np.ndarray, RGB image with values in [0, 1].
+# Input: cvd_type - str, selected colour-vision deficiency.
+# Input: severity - int, simulation severity from 0 to 100.
+# Output: np.ndarray, simulated RGB image with values in [0, 1].
+def simulate_cvd_array(
+    rgb_array: np.ndarray,
+    cvd_type: str,
+    severity: int
+) -> np.ndarray:
+    """Convert an RGB array for use with the existing CVD simulator."""
+    pil_image = Image.fromarray(
+        np.round(np.clip(rgb_array, 0.0, 1.0) * 255).astype(np.uint8),
+        mode="RGB"
+    )
+
+    simulated_image = simulate_cvd(pil_image, cvd_type, severity)
+
+    return np.asarray(simulated_image.convert("RGB"), dtype=np.float32) / 255.0
+
+
+# Apply anisotropic daltonization to an image.
+# Input: image - Image.Image, source image to correct.
+# Input: simulation_function - Callable[[np.ndarray], np.ndarray], CVD simulator operating on RGB arrays in [0, 1].
+# Input: correction_strength - float, correction strength from 0 to 100.
+# Input: iterations - int, number of diffusion iterations.
+# Input: kappa - float, anisotropic diffusion parameter.
+# Input: progress_callback - Callable[[float], None] | None, optional progress reporter.
+# Output: Image.Image, corrected image with the original alpha channel preserved.
+def anisotropic_daltonize(
+    image: Image.Image,
+    simulation_function: Callable[[np.ndarray], np.ndarray],
+    correction_strength: float = 100.0,
+    iterations: int = 501,
+    kappa: float = 1e4,
+    progress_callback: Callable[[float], None] | None = None
+) -> Image.Image:
+    """Correct colour-vision deficiencies using anisotropic gradient diffusion."""
+    if not 0 <= correction_strength <= 100:
+        raise ValueError("Correction strength must be between 0 and 100.")
+
+    if iterations < 1:
+        raise ValueError("Iterations must be at least 1.")
+
+    if kappa < 0:
+        raise ValueError("Kappa must be non-negative.")
+
+    original_mode = image.mode
+    rgba_image = image.convert("RGBA")
+    image_array = np.asarray(rgba_image, dtype=np.float32) / 255.0
+    original_rgb = image_array[..., :3]
+    alpha = image_array[..., 3]
+
+    if correction_strength == 0:
+        if progress_callback is not None:
+            progress_callback(1.0)
+        return rgba_image if original_mode == "RGBA" else rgba_image.convert(original_mode)
+
+    simulated_rgb = np.asarray(
+        simulation_function(original_rgb.copy()),
+        dtype=np.float32
+    )
+
+    if simulated_rgb.shape != original_rgb.shape:
+        raise ValueError("The simulation function must return an RGB array of the same shape.")
+
+    simulated_rgb = np.clip(simulated_rgb, 0.0, 1.0)
+
+    _, difference, chroma = calculate_anisotropic_directions(
+        original_rgb,
+        simulated_rgb
+    )
+
+    # Build the initial estimate using the paper's colour-space projection.
+    projection = np.sum(original_rgb * difference, axis=-1, keepdims=True)
+    initial_estimate = np.clip(original_rgb + projection * chroma, 0.0, 1.0)
+
+    filter_x, filter_y, backward_x, backward_y = (
+        get_anisotropic_difference_filters()
+    )
+
+    diffusion_11, diffusion_22, diffusion_12 = (
+        calculate_anisotropic_diffusion_tensor(
+            original_rgb,
+            filter_x,
+            filter_y,
+            kappa
+        )
+    )
+
+    modified_x, modified_y = calculate_anisotropic_gradient(
+        original_rgb,
+        difference,
+        chroma,
+        filter_x,
+        filter_y
+    )
+
+    corrected = initial_estimate.copy()
+    progress_interval = max(1, iterations // 100)
+    time_step = 0.24
+
+    for iteration in range(iterations):
+        gradient_x = np.stack([
+            correlate2d(corrected[..., channel], filter_x, mode="same", boundary="symm")
+            for channel in range(3)
+        ], axis=-1)
+
+        gradient_y = np.stack([
+            correlate2d(corrected[..., channel], filter_y, mode="same", boundary="symm")
+            for channel in range(3)
+        ], axis=-1)
+
+        residual_x = gradient_x - modified_x
+        residual_y = gradient_y - modified_y
+
+        flux_x = (
+            diffusion_11[..., None] * residual_x
+            + diffusion_12[..., None] * residual_y
+        )
+
+        flux_y = (
+            diffusion_12[..., None] * residual_x
+            + diffusion_22[..., None] * residual_y
+        )
+
+        divergence = np.stack([
+            correlate2d(flux_x[..., channel], backward_x, mode="same", boundary="symm")
+            + correlate2d(flux_y[..., channel], backward_y, mode="same", boundary="symm")
+            for channel in range(3)
+        ], axis=-1)
+
+        corrected = np.clip(corrected + time_step * divergence, 0.0, 1.0)
+
+        if progress_callback is not None and (
+            (iteration + 1) % progress_interval == 0
+            or iteration == iterations - 1
+        ):
+            progress_callback((iteration + 1) / iterations)
+
+    strength = correction_strength / 100.0
+    output_rgb = np.clip(
+        original_rgb * (1.0 - strength) + corrected * strength,
+        0.0,
+        1.0
+    )
+
+    output_rgba = np.dstack((output_rgb, alpha))
+    output_image = Image.fromarray(
+        np.round(output_rgba * 255).astype(np.uint8),
+        mode="RGBA"
+    )
+
+    if original_mode == "RGBA":
+        return output_image
+
+    if original_mode == "RGB":
+        return output_image.convert("RGB")
+
+    return output_image
 
 # Wrapper function for the thread to handle the progress bar
 # Input: counter - SimpleNamespace, counting how many units of work done as n

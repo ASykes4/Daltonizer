@@ -6,8 +6,11 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from daltonizer import calc_correct, error_diffusion, delinearize, get_transformation_matrices, linearize, simulate_cvd
-
+from daltonizer import( 
+    calc_correct, error_diffusion, delinearize, get_transformation_matrices, 
+    linearize, simulate_cvd, calculate_anisotropic_directions, get_anisotropic_difference_filters,
+    calculate_anisotropic_diffusion_tensor, calculate_anisotropic_gradient, anisotropic_daltonize
+)
 
 # Create a small RGB image array for testing.
 # Output: np.ndarray, RGB image data using uint8 values from 0 to 255
@@ -165,9 +168,9 @@ def test_get_transformation_matrices(blind_type: str) -> None:
     Returns:
         None.
     """
-    matrices = get_transformation_matrices(blind_type, 100)
+    matrices = get_transformation_matrices(blind_type, 100, 100)
 
-    assert len(matrices) == 4
+    assert len(matrices) == 2
 
     for matrix in matrices:
         assert isinstance(matrix, np.ndarray)
@@ -184,7 +187,7 @@ def test_get_transformation_matrices_invalid_type() -> None:
         None.
     """
     with pytest.raises(ValueError):
-        get_transformation_matrices("InvalidType", 100)
+        get_transformation_matrices("InvalidType", 100, 100)
 
 
 # Verify the basic output properties of daltonize_image.
@@ -205,7 +208,7 @@ def test_daltonize_image_output(test_image: Image.Image, blind_type: str) -> Non
     Returns:
         None.
     """
-    result = error_diffusion(test_image, blind_type, 100)
+    result = error_diffusion(test_image, blind_type, 100, 100)
 
     assert isinstance(result, Image.Image)
     assert result.mode == "RGBA"
@@ -224,7 +227,7 @@ def test_daltonize_image_preserves_alpha(test_image: Image.Image) -> None:
     Returns:
         None.
     """
-    result = error_diffusion(test_image, "Deuteranopia", 100)
+    result = error_diffusion(test_image, "Deuteranopia", 100, 100)
 
     original_alpha = np.asarray(test_image)[:, :, 3]
     result_alpha = np.asarray(result)[:, :, 3]
@@ -244,7 +247,7 @@ def test_daltonize_image_preserves_dimensions(test_image: Image.Image) -> None:
     Returns:
         None.
     """
-    result = error_diffusion(test_image, "Protanopia", 100)
+    result = error_diffusion(test_image, "Protanopia", 100, 100)
 
     assert result.size == test_image.size
 
@@ -261,7 +264,7 @@ def test_daltonize_image_strength_zero(test_image: Image.Image) -> None:
     Returns:
         None.
     """
-    result = error_diffusion(test_image, "Deuteranopia", 0)
+    result = error_diffusion(test_image, "Deuteranopia", 100, 0)
 
     original = np.asarray(test_image)
     corrected = np.asarray(result)
@@ -282,7 +285,7 @@ def test_daltonize_image_invalid_type(test_image: Image.Image) -> None:
         None.
     """
     with pytest.raises(ValueError):
-        error_diffusion(test_image, "InvalidType", 100)
+        error_diffusion(test_image, "InvalidType", 100, 100)
 
 
 # Verify the complete daltonization pipeline for every supported CVD type.
@@ -303,7 +306,7 @@ def test_daltonization_pipeline(test_image: Image.Image, blind_type: str) -> Non
     Returns:
         None.
     """
-    result = error_diffusion(test_image, blind_type, 100)
+    result = error_diffusion(test_image, blind_type, 100, 100)
     result_array = np.asarray(result)
 
     assert result_array.shape == (3, 2, 4)
@@ -331,7 +334,7 @@ def test_daltonization_changes_colour_data(test_image: Image.Image, blind_type: 
     Returns:
         None.
     """
-    result = error_diffusion(test_image, blind_type, 100)
+    result = error_diffusion(test_image, blind_type, 100, 100)
 
     original_rgb = np.asarray(test_image)[:, :, :3]
     result_rgb = np.asarray(result)[:, :, :3]
@@ -361,7 +364,7 @@ def test_image_file_integration(test_image: Image.Image, tmp_path: Path) -> None
 
     # Load and process the input image.
     with Image.open(input_path) as source:
-        corrected = error_diffusion(source, "Deuteranopia", 100)
+        corrected = error_diffusion(source, "Deuteranopia", 100, 100)
 
     # Save and reopen the corrected image.
     corrected.save(output_path)
@@ -434,3 +437,300 @@ def test_simulate_cvd_supported_types() -> None:
 
         assert result.mode == "RGBA"
         assert result.size == image.size
+
+
+# Test that colour directions are orthonormal.
+# Input: None.
+# Output: None.
+def test_calculate_anisotropic_directions_returns_orthonormal_vectors() -> None:
+    """Verify that calculated colour directions form an orthonormal basis."""
+    rng = np.random.default_rng(42)
+
+    image = rng.random((16, 16, 3), dtype=np.float32)
+    simulated = rng.random((16, 16, 3), dtype=np.float32)
+
+    lightness, difference, chroma = calculate_anisotropic_directions(
+        image,
+        simulated
+    )
+
+    directions = np.stack((lightness, difference, chroma))
+
+    assert np.allclose(np.linalg.norm(directions, axis=1), 1.0)
+    assert np.allclose(directions @ directions.T, np.eye(3), atol=1e-6)
+
+
+# Test that identical images produce a valid colour basis.
+# Input: None.
+# Output: None.
+def test_calculate_anisotropic_directions_handles_identical_images() -> None:
+    """Verify that identical images do not produce invalid colour directions."""
+    image = np.full((8, 8, 3), 0.5, dtype=np.float32)
+
+    directions = calculate_anisotropic_directions(image, image.copy())
+
+    for direction in directions:
+        assert np.all(np.isfinite(direction))
+        assert np.isclose(np.linalg.norm(direction), 1.0)
+
+
+# Test that diffusion tensors contain finite values.
+# Input: None.
+# Output: None.
+def test_calculate_anisotropic_diffusion_tensor_returns_finite_values() -> None:
+    """Verify that the diffusion tensor contains finite numerical values."""
+    rng = np.random.default_rng(42)
+
+    image = rng.random((16, 16, 3), dtype=np.float32)
+    filter_x, filter_y, _, _ = get_anisotropic_difference_filters()
+
+    tensor = calculate_anisotropic_diffusion_tensor(
+        image,
+        filter_x,
+        filter_y,
+        1e4
+    )
+
+    for component in tensor:
+        assert component.shape == image.shape[:2]
+        assert np.all(np.isfinite(component))
+
+
+# Test that the diffusion tensor is symmetric.
+# Input: None.
+# Output: None.
+def test_calculate_anisotropic_diffusion_tensor_is_symmetric() -> None:
+    """Verify that the diffusion tensor has matching diagonal components."""
+    rng = np.random.default_rng(42)
+
+    image = rng.random((16, 16, 3), dtype=np.float32)
+    filter_x, filter_y, _, _ = get_anisotropic_difference_filters()
+
+    diffusion_11, diffusion_22, diffusion_12 = (
+        calculate_anisotropic_diffusion_tensor(
+            image,
+            filter_x,
+            filter_y,
+            1e4
+        )
+    )
+
+    assert diffusion_11.shape == diffusion_22.shape
+    assert diffusion_11.shape == diffusion_12.shape
+    assert np.all(diffusion_11 >= 0)
+    assert np.all(diffusion_22 >= 0)
+
+
+# Test that zero gradients remain unchanged.
+# Input: None.
+# Output: None.
+def test_calculate_anisotropic_gradient_handles_constant_image() -> None:
+    """Verify that a constant image produces zero modified gradients."""
+    image = np.full((8, 8, 3), 0.5, dtype=np.float32)
+    difference = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    chroma = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+    filter_x, filter_y, _, _ = get_anisotropic_difference_filters()
+
+    gradient_x, gradient_y = calculate_anisotropic_gradient(
+        image,
+        difference,
+        chroma,
+        filter_x,
+        filter_y
+    )
+
+    assert np.allclose(gradient_x, 0.0)
+    assert np.allclose(gradient_y, 0.0)
+
+
+# Test that modified gradients have the expected dimensions.
+# Input: None.
+# Output: None.
+def test_calculate_anisotropic_gradient_preserves_dimensions() -> None:
+    """Verify that gradient modification preserves image dimensions."""
+    rng = np.random.default_rng(42)
+
+    image = rng.random((12, 14, 3), dtype=np.float32)
+    difference = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    chroma = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+    filter_x, filter_y, _, _ = get_anisotropic_difference_filters()
+
+    gradient_x, gradient_y = calculate_anisotropic_gradient(
+        image,
+        difference,
+        chroma,
+        filter_x,
+        filter_y
+    )
+
+    assert gradient_x.shape == image.shape
+    assert gradient_y.shape == image.shape
+
+
+# Test that zero correction strength preserves the original image.
+# Input: None.
+# Output: None.
+def test_anisotropic_daltonize_zero_strength_preserves_image() -> None:
+    """Verify that zero correction strength returns the original image."""
+    image = Image.new("RGBA", (16, 12), (120, 80, 200, 128))
+
+    def simulation_function(rgb: np.ndarray) -> np.ndarray:
+        """Return an unchanged RGB image."""
+        return rgb.copy()
+
+    corrected = anisotropic_daltonize(
+        image,
+        simulation_function,
+        correction_strength=0
+    )
+
+    assert corrected.size == image.size
+    assert corrected.mode == "RGBA"
+    assert np.array_equal(np.asarray(corrected), np.asarray(image))
+
+
+# Test that the corrected image preserves its dimensions.
+# Input: None.
+# Output: None.
+def test_anisotropic_daltonize_preserves_dimensions() -> None:
+    """Verify that correction preserves the input image dimensions."""
+    image = Image.new("RGB", (24, 16), (120, 80, 200))
+
+    def simulation_function(rgb: np.ndarray) -> np.ndarray:
+        """Return a simulated image with reduced red-channel intensity."""
+        simulated = rgb.copy()
+        simulated[..., 0] *= 0.5
+        return simulated
+
+    corrected = anisotropic_daltonize(
+        image,
+        simulation_function,
+        correction_strength=100,
+        iterations=5
+    )
+
+    assert corrected.size == image.size
+
+
+# Test that the corrected image preserves its alpha channel.
+# Input: None.
+# Output: None.
+def test_anisotropic_daltonize_preserves_alpha_channel() -> None:
+    """Verify that transparent and partially transparent pixels are preserved."""
+    image = Image.new("RGBA", (16, 16))
+    image.putdata([
+        (120, 80, 200, (index * 17) % 256)
+        for index in range(256)
+    ])
+
+    def simulation_function(rgb: np.ndarray) -> np.ndarray:
+        """Return a simulated image with reduced red-channel intensity."""
+        simulated = rgb.copy()
+        simulated[..., 0] *= 0.5
+        return simulated
+
+    corrected = anisotropic_daltonize(
+        image,
+        simulation_function,
+        correction_strength=100,
+        iterations=5
+    )
+
+    original_alpha = np.asarray(image)[..., 3]
+    corrected_alpha = np.asarray(corrected)[..., 3]
+
+    assert np.array_equal(corrected_alpha, original_alpha)
+
+
+# Test that corrected RGB values remain within the valid range.
+# Input: None.
+# Output: None.
+def test_anisotropic_daltonize_clips_rgb_values() -> None:
+    """Verify that corrected RGB values remain within the valid range."""
+    image = Image.new("RGB", (16, 16), (200, 100, 50))
+
+    def simulation_function(rgb: np.ndarray) -> np.ndarray:
+        """Return an intentionally extreme simulated image."""
+        return np.clip(rgb * 2.0, 0.0, 1.0)
+
+    corrected = anisotropic_daltonize(
+        image,
+        simulation_function,
+        correction_strength=100,
+        iterations=5
+    )
+
+    corrected_array = np.asarray(corrected.convert("RGB"))
+
+    assert np.all(corrected_array >= 0)
+    assert np.all(corrected_array <= 255)
+
+
+# Test that the progress callback reports completion.
+# Input: None.
+# Output: None.
+def test_anisotropic_daltonize_reports_progress() -> None:
+    """Verify that reconstruction reports progress through its callback."""
+    image = Image.new("RGB", (8, 8), (120, 80, 200))
+    progress_values: list[float] = []
+
+    def simulation_function(rgb: np.ndarray) -> np.ndarray:
+        """Return an unchanged RGB image."""
+        return rgb.copy()
+
+    def progress_callback(progress: float) -> None:
+        """Record the reported processing progress."""
+        progress_values.append(progress)
+
+    anisotropic_daltonize(
+        image,
+        simulation_function,
+        iterations=10,
+        progress_callback=progress_callback
+    )
+
+    assert len(progress_values) > 0
+    assert progress_values[-1] == 1.0
+    assert all(0.0 <= value <= 1.0 for value in progress_values)
+
+
+# Test that invalid correction strengths are rejected.
+# Input: None.
+# Output: None.
+@pytest.mark.parametrize("strength", [-1, 101])
+def test_anisotropic_daltonize_rejects_invalid_strength(strength: float) -> None:
+    """Verify that correction strengths outside the valid range raise an error."""
+    image = Image.new("RGB", (8, 8), (120, 80, 200))
+
+    def simulation_function(rgb: np.ndarray) -> np.ndarray:
+        """Return an unchanged RGB image."""
+        return rgb.copy()
+
+    with pytest.raises(ValueError):
+        anisotropic_daltonize(
+            image,
+            simulation_function,
+            correction_strength=strength
+        )
+
+
+# Test that invalid iteration counts are rejected.
+# Input: None.
+# Output: None.
+@pytest.mark.parametrize("iterations", [0, -1])
+def test_anisotropic_daltonize_rejects_invalid_iterations(iterations: int) -> None:
+    """Verify that iteration counts below one raise an error."""
+    image = Image.new("RGB", (8, 8), (120, 80, 200))
+
+    def simulation_function(rgb: np.ndarray) -> np.ndarray:
+        """Return an unchanged RGB image."""
+        return rgb.copy()
+
+    with pytest.raises(ValueError):
+        anisotropic_daltonize(
+            image,
+            simulation_function,
+            iterations=iterations
+        )

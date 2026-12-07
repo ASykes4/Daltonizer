@@ -8,7 +8,7 @@ from PIL import Image, ImageOps, ImageTk
 from pathlib import Path
 from concurrent.futures import Future, ThreadPoolExecutor
 from queue import Empty, Queue
-from daltonizer import error_diffusion, simulate_cvd, achromatic_daltonize, naive_error_boost
+from daltonizer import error_diffusion, simulate_cvd, achromatic_daltonize, naive_error_boost, anisotropic_daltonize, simulate_cvd_array
 
 class DaltonizerGUI:
 
@@ -129,7 +129,8 @@ class DaltonizerGUI:
 
         self.dalton_method_menu = ttk.Combobox(settings_frame, 
             textvariable=self.daltonization_method, state="readonly",
-            values=("Error Diffusion", "Naive Error Boost", "Achromatic Contrast"), width=18
+            values=("Error Diffusion", "Naive Error Boost", "Achromatic Contrast", "Anisotropic Contrast"), 
+            width=18
         )
         self.dalton_method_menu.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
         self.dalton_method_menu.bind("<<ComboboxSelected>>",
@@ -642,6 +643,13 @@ class DaltonizerGUI:
         if self.daltonization_method.get() == "Achromatic Contrast":
             return achromatic_daltonize(image, self.cvd_type.get(),
                 self.cvd_severity.get(), self.correction_strength.get() * 15)
+        elif self.daltonization_method.get() == "Anisotropic Contrast":
+            return anisotropic_daltonize(image, lambda rgb: simulate_cvd_array(
+                    rgb,
+                    self.cvd_type.get(),
+                    self.cvd_severity.get()
+                ),
+                self.correction_strength.get())
         elif self.daltonization_method.get() == "Naive Error Boost":
             return naive_error_boost(image, self.cvd_type.get(), 
                 self.cvd_severity.get(), self.correction_strength.get())
